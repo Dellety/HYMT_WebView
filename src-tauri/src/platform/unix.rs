@@ -9,7 +9,9 @@
 //! 覆盖正常退出场景足够；异常崩溃场景下仍有残留风险（可接受，因为 Mac
 //! 通常不会强杀应用）。
 
-use std::os::unix::process::CommandExt;
+// 注：不需要 `use std::os::unix::process::CommandExt;`——
+// 这里用的是 tokio::process::Command，pre_exec 由 tokio 自己提供。
+
 use tokio::process::{Child, Command};
 
 /// 在 `Command` 的 `pre_exec` 中调用 `setsid()`，让子进程脱离父进程的会话/进程组。

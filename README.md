@@ -1,22 +1,22 @@
 # HYMT Translator
 
-基于 **Tauri 2 + Rust + Svelte** 的本地翻译桌面应用，使用腾讯 Hy 翻译模型 + llama.cpp，无需联网，所有翻译在本地完成。
+基于 **Tauri 2 + Rust + Svelte** 的本地翻译桌面应用，使用腾讯 Hy 翻译模型 + llama.cpp / MLX 双引擎，无需联网，所有翻译在本地完成。
 
 > 前身是 Java + Web 的版本（见 `legacy/`），现已用 Rust + Tauri 重写为原生桌面应用，彻底移除 Java 依赖。
 
 ## 架构
 
 ```
-Svelte 前端 ──invoke()──▶ Rust command ──reqwest──▶ llama-server:7780 (仅 127.0.0.1)
-      ↑ emit(events)           │
-      │  (状态推送)             ├──tokio::process──▶ spawn llama-server（可启停）
-      │                        │
+Svelte 前端 ──invoke()──▶ Rust command ──reqwest──▶ 引擎 :7780 (仅 127.0.0.1，OpenAI 兼容)
+      ↑ emit(events)           │                        ├── llama-server（gguf，跨平台）
+      │  (状态推送)             ├──tokio::process──spawn──┤
+      │                        │                        └── mlx_lm.server（safetensors，仅 macOS）
       └─ UI 按钮               └──Job Object / 进程组──▶ 子进程随主进程退出（防残留）
 ```
 
 - **前端**：Svelte 5 + TypeScript + Vite 6 + Tailwind CSS v4
 - **后端**：Rust + Tauri 2 + tokio + reqwest
-- **推理**：llama.cpp（外部进程，用户自行安装）
+- **推理**：llama.cpp 或 MLX（外部进程，用户自行安装；macOS 默认 MLX，Windows 默认 llama.cpp）
 
 ## 功能
 
@@ -30,20 +30,41 @@ Svelte 前端 ──invoke()──▶ Rust command ──reqwest──▶ llama-
 
 ### 1. 准备运行时
 
-#### llama.cpp
+#### llama.cpp 引擎（Windows 默认）
 - **Windows**：从 [llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases) 下载对应 CPU 的压缩包（如 `llama-b3974-bin-win-avx2-x64.zip`），解压到项目根目录或任意位置，然后在 `config.yaml` 的 `llamacpp_dir` 配置路径。
 - **Mac**：`brew install llama.cpp`
 
-#### 模型
+#### llama.cpp 引擎的模型（GGUF）
 下载 Hy 翻译模型 GGUF 文件，放入 `models/` 目录：
 - [Hy-MT2-1.8B-Q4_K_M.gguf](https://huggingface.co/tencent/Hy-Translation/resolve/main/Hy-MT2-1.8B-Q4_K_M.gguf)（推荐，约 1.1GB）
 - [Hy-MT2-1.8B-Q8_0.gguf](https://huggingface.co/tencent/Hy-Translation/resolve/main/Hy-MT2-1.8B-Q8_0.gguf)（更高质量，约 2GB）
+
+#### MLX 引擎（仅 macOS，默认）
+Apple Silicon 原生加速，同款模型的 MLX 量化版本推理更快。需两步：
+
+1. **安装 mlx-lm**（任选其一，应用会自动探测常见安装位置）：
+   ```bash
+   uv tool install mlx-lm     # 推荐（需已装 uv）
+   pipx install mlx-lm
+   pip install mlx-lm         # 任意 Python 环境；若不在探测链上，在 config.yaml 的 mlx_python 指定解释器路径
+   ```
+2. **下载模型**（应用**不自动下载**）：
+   ```bash
+   huggingface-cli download mlx-community/Hy-MT2-1.8B-4bit --local-dir ~/Models/Hy-MT2-1.8B-4bit
+   # 国内加速: export HF_ENDPOINT=https://hf-mirror.com 后再执行
+   ```
+   然后在 `config.yaml` 的 `mlx_model` 填模型目录的绝对路径。留空则自动扫描 `models/` 下含 `*.safetensors` 的子目录。
+
+> MLX 探测顺序：`mlx_python` 配置 → `~/.local/bin/mlx_lm.server`（uv/pipx）→ pipx venv → python.org（`/Library/Frameworks`）→ Homebrew（arm/Intel）→ conda → PATH。原因：从 Finder 启动的 GUI 应用看不到用户 shell 的 PATH。
 
 ### 2. 配置
 
 编辑 `config.yaml`：
 
 ```yaml
+# 引擎选择: llama | mlx | auto（auto=macOS→mlx，Windows→llama）
+engine: auto
+
 # 引擎生命周期
 auto_start: true              # 启动时自动加载引擎
 force_kill_on_exit: true      # 关闭窗口时强制清理进程
@@ -51,8 +72,12 @@ force_kill_on_exit: true      # 关闭窗口时强制清理进程
 # llama.cpp 路径（留空自动检测）
 llamacpp_dir:
 
-# 模型文件名
+# llama.cpp 模型文件名
 model: Hy-MT2-1.8B-Q4_K_M.gguf
+
+# MLX（仅 macOS）：Python/脚本路径留空自动探测；模型为本地目录，不自动下载
+mlx_python: ""
+mlx_model: ""
 
 # 推理参数
 temperature: 0.7
@@ -124,7 +149,7 @@ App 未做 Apple Developer ID 签名 + 公证，首次打开会被 Gatekeeper �
 ```
 ~/Library/Application Support/HYMTTranslator/
 ├── config.yaml          # 配置（首次启动自动生成，带注释）
-└── models/              # 模型 .gguf 文件放这里
+└── models/              # 模型文件放这里（.gguf 或 MLX 模型子目录）
 ```
 
 - **首次启动**会自动创建该目录、写入带注释的默认 `config.yaml`、建立空的 `models/` 目录
@@ -178,8 +203,9 @@ HYMT_WebView/
 │   └── main.ts
 ├── src-tauri/              # Rust 后端
 │   └── src/
-│       ├── config.rs       # 配置加载
-│       ├── llama.rs        # 引擎管理状态机
+│       ├── config.rs       # 配置加载 + 引擎/模型路径解析
+│       ├── engine.rs       # 引擎管理状态机（llama.cpp / MLX 双引擎）
+│       ├── mlx.rs          # MLX 启动器探测（仅 macOS）
 │       ├── translate.rs    # 翻译逻辑
 │       ├── platform/       # 平台特定（Job Object / 进程组）
 │       └── lib.rs          # Tauri 入口

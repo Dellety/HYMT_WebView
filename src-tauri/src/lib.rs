@@ -2,18 +2,20 @@
 //!
 //! 职责：
 //! - 加载配置
-//! - 注册 managed state（LlamaManager）
+//! - 注册 managed state（EngineManager，llama.cpp / MLX 双引擎）
 //! - 注册 #[tauri::command]
 //! - setup：若 auto_start 则异步启动引擎（不阻塞窗口）
 //! - 窗口关闭事件：按 force_kill_on_exit 决定强制清理或弹窗确认
 
 mod config;
-mod llama;
+mod engine;
 mod platform;
 mod translate;
+#[cfg(target_os = "macos")]
+mod mlx;
 
 use config::AppConfig;
-use llama::{EngineStatus, LlamaManager};
+use engine::{EngineManager, EngineStatus};
 use std::sync::Arc;
 use tauri::{Manager, WindowEvent};
 use translate::{Direction, TranslateResult};
@@ -52,7 +54,7 @@ pub fn run() {
             let force_kill = cfg.force_kill_on_exit;
 
             // 注册 managed state
-            let manager = Arc::new(LlamaManager::new(cfg));
+            let manager = Arc::new(EngineManager::new(cfg));
             app.manage(manager.clone());
 
             // 把 force_kill 标志也存为 state，供窗口关闭逻辑读取
@@ -92,8 +94,8 @@ pub fn run() {
             // 窗口关闭事件：处理引擎清理
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let app = window.app_handle();
-                let manager: tauri::State<'_, Arc<LlamaManager>> =
-                    app.state::<Arc<LlamaManager>>();
+                let manager: tauri::State<'_, Arc<EngineManager>> =
+                    app.state::<Arc<EngineManager>>();
                 let policy: tauri::State<'_, ExitPolicy> =
                     app.state::<ExitPolicy>();
 
@@ -130,7 +132,7 @@ struct ExitPolicy {
 /// 翻译文本。
 #[tauri::command]
 async fn cmd_translate(
-    manager: tauri::State<'_, Arc<LlamaManager>>,
+    manager: tauri::State<'_, Arc<EngineManager>>,
     text: String,
     direction: String,
 ) -> Result<TranslateResult, String> {
@@ -140,7 +142,7 @@ async fn cmd_translate(
 
 /// 健康检查。
 #[tauri::command]
-async fn cmd_health(manager: tauri::State<'_, Arc<LlamaManager>>) -> Result<bool, String> {
+async fn cmd_health(manager: tauri::State<'_, Arc<EngineManager>>) -> Result<bool, String> {
     Ok(manager.health().await)
 }
 
@@ -148,7 +150,7 @@ async fn cmd_health(manager: tauri::State<'_, Arc<LlamaManager>>) -> Result<bool
 #[tauri::command]
 async fn cmd_engine_start(
     app: tauri::AppHandle,
-    manager: tauri::State<'_, Arc<LlamaManager>>,
+    manager: tauri::State<'_, Arc<EngineManager>>,
 ) -> Result<(), String> {
     manager.start(app).await
 }
@@ -157,21 +159,21 @@ async fn cmd_engine_start(
 #[tauri::command]
 async fn cmd_engine_stop(
     app: tauri::AppHandle,
-    manager: tauri::State<'_, Arc<LlamaManager>>,
+    manager: tauri::State<'_, Arc<EngineManager>>,
 ) -> Result<(), String> {
     manager.stop(app).await
 }
 
 /// 获取当前引擎状态。
 #[tauri::command]
-async fn cmd_get_status(manager: tauri::State<'_, Arc<LlamaManager>>) -> Result<EngineStatus, String> {
+async fn cmd_get_status(manager: tauri::State<'_, Arc<EngineManager>>) -> Result<EngineStatus, String> {
     Ok(manager.status().await)
 }
 
 /// 获取配置（供前端设置面板用，预留）。
 #[tauri::command]
 async fn cmd_get_config(
-    manager: tauri::State<'_, Arc<LlamaManager>>,
+    manager: tauri::State<'_, Arc<EngineManager>>,
 ) -> Result<AppConfig, String> {
     // 返回配置快照（隐藏敏感信息这里暂时不需要）
     let cfg = manager.config_snapshot().await;

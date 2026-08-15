@@ -39,3 +39,6 @@ Thumbs.db
 
 # ===== 图标源（保留生成结果，忽略中间产物按需）=====
 # src-tauri/icons/ 提交（体积小），icons-src 可选
+
+# ZCode session plans
+.zcode/

@@ -1,12 +1,16 @@
-//! llama-server 进程管理 —— 引擎生命周期状态机。
+//! 推理引擎进程管理 —— 引擎生命周期状态机（llama.cpp / MLX 双引擎）。
 //!
 //! 架构：
-//! - `LlamaManager` 持有 `Arc<Mutex<Option<Child>>>`（子进程）+ 当前状态。
+//! - `EngineManager` 持有 `Arc<Mutex<Option<Child>>>`（子进程）+ 当前状态。
 //! - 状态变更时通过 Tauri 事件 `engine://status` 推送给前端。
 //! - 后台 tokio task 监听子进程退出：异常退出 → emit error。
+//! - 两种引擎对外同构：监听 127.0.0.1:7780、OpenAI 兼容 `/v1/chat/completions`，
+//!   翻译层（translate.rs）无感知。差异只在子进程如何拉起、就绪探针：
+//!   - llama：`llama-server`（gguf），探针 `/health`
+//!   - mlx：  `mlx_lm.server`（safetensors，仅 macOS），探针 `/v1/models`
 //!
 //! 生命周期：
-//!   [初始/已停止] ──start()──▶ [加载中] ──health 200──▶ [就绪]
+//!   [初始/已停止] ──start()──▶ [加载中] ──探针 200──▶ [就绪]
 //!                                    │                      │
 //!                                    └─失败────────────────▶ [错误]
 //!                              [已停止/错误] ◀──stop()──────┘
@@ -15,7 +19,9 @@
 //! - spawn 时绑定 Job Object (Win) / setsid (Unix)，确保主进程退出时子进程被回收。
 //! - stop() 主动 destroy + 超时 kill。
 
-use crate::config::{resolve_llama_binary, resolve_model, AppConfig};
+use crate::config::{
+    resolve_llama_binary, resolve_model, resolve_mlx_model, AppConfig, EngineKind,
+};
 use crate::platform;
 use crate::translate::{translate_text, Direction, TranslateError, TranslateResult};
 use std::sync::Arc;
@@ -24,11 +30,13 @@ use tauri::{AppHandle, Emitter};
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
-/// llama-server 监听地址（仅回环，与 Java 版一致）。
+/// 引擎监听地址（仅回环，与 Java 版一致）。两种引擎共用，同时只运行一个。
 pub const LLAMA_HOST: &str = "127.0.0.1";
 pub const LLAMA_PORT: u16 = 7780;
 /// llama-server ready 轮询上限：60 秒。
-const READY_TIMEOUT_SECS: u64 = 60;
+const READY_TIMEOUT_LLAMA_SECS: u64 = 60;
+/// mlx_lm.server ready 轮询上限：120 秒（无模型下载，纯加载，余量给大量化）。
+const READY_TIMEOUT_MLX_SECS: u64 = 120;
 
 /// 引擎状态。前端通过事件订阅，展示状态指示灯与按钮。
 #[derive(Debug, Clone, serde::Serialize, PartialEq, Eq)]
@@ -52,7 +60,7 @@ impl EngineStatus {
 }
 
 /// 引擎管理器。作为 Tauri 的 managed state 全局共享。
-pub struct LlamaManager {
+pub struct EngineManager {
     /// 子进程 handle。None 表示未运行。
     child: Arc<Mutex<Option<Child>>>,
     /// 当前状态。
@@ -63,7 +71,7 @@ pub struct LlamaManager {
     config: Arc<Mutex<AppConfig>>,
 }
 
-impl LlamaManager {
+impl EngineManager {
     pub fn new(config: AppConfig) -> Self {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(120))
@@ -78,18 +86,18 @@ impl LlamaManager {
         }
     }
 
-    /// llama-server 的 base URL。
+    /// 引擎的 base URL。
     fn base_url(&self) -> String {
         format!("http://{}:{}", LLAMA_HOST, LLAMA_PORT)
     }
 
-    /// 启动 llama-server。
+    /// 启动引擎（按 config.engine 分派到 llama.cpp 或 MLX）。
     ///
     /// 流程：
-    /// 1. 解析 binary 路径和模型路径（失败 → Error）
+    /// 1. 解析引擎程序路径和模型路径（失败 → Error）
     /// 2. spawn 进程 + 绑定 Job Object
     /// 3. 启动后台 task 排空 stdout/stderr（防止管道阻塞）+ 监听退出
-    /// 4. 轮询 /health 直到 200（最多 60s）
+    /// 4. 轮询就绪探针直到 200（llama 60s / mlx 120s）
     /// 5. 就绪 → emit Ready
     pub async fn start(&self, app: AppHandle) -> Result<(), String> {
         // 防止重复启动：如果已在运行，直接返回
@@ -109,44 +117,98 @@ impl LlamaManager {
         let cfg = self.config.lock().await.clone();
         let base_dir = crate::config::resolve_base_dir();
 
-        // 1. 解析 binary
-        let llama_bin = match resolve_llama_binary(&base_dir, &cfg) {
-            Some(p) => p,
-            None => {
-                let msg = "未找到 llama-server，请在 config.yaml 中配置 llamacpp_dir".to_string();
-                self.set_status(app, EngineStatus::Error(msg.clone()))
-                    .await;
-                return Err(msg);
-            }
-        };
-
-        // 2. 解析模型
-        let model_path = match resolve_model(&base_dir, &cfg) {
-            Some(p) => p,
-            None => {
-                let msg = "未找到模型文件，请将 .gguf 放入 models/ 目录".to_string();
-                self.set_status(app, EngineStatus::Error(msg.clone()))
-                    .await;
-                return Err(msg);
-            }
-        };
-
-        log::info!("启动 llama-server: {}", llama_bin.display());
-        log::info!("使用模型: {}", model_path.display());
-
-        // 3. 构造命令行参数（与 Java 版一致）
-        let mut cmd = Command::new(&llama_bin);
-        cmd.arg("-m").arg(&model_path)
-            .arg("--host").arg(LLAMA_HOST)
-            .arg("--port").arg(LLAMA_PORT.to_string())
-            .arg("-c").arg(cfg.context_size.to_string())
-            .arg("--top-k").arg(cfg.top_k.to_string())
-            .arg("--repeat-penalty").arg(cfg.repeat_penalty.to_string());
-
-        // 设置工作目录到 binary 所在目录（Windows 上 DLL 搜索依赖此）
-        if let Some(bin_dir) = llama_bin.parent() {
-            cmd.current_dir(bin_dir);
+        // MLX 仅支持 macOS（config 的 auto 默认在非 mac 已解析为 llama，
+        // 只有显式写 engine: mlx 才会走到这里）
+        if cfg.engine == EngineKind::Mlx && !cfg!(target_os = "macos") {
+            let msg = "MLX 引擎仅支持 macOS，请在 config.yaml 中改 engine: llama".to_string();
+            self.set_status(app, EngineStatus::Error(msg.clone())).await;
+            return Err(msg);
         }
+
+        // 1-2. 按引擎解析程序与模型，构造命令行
+        let mut cmd = match cfg.engine {
+            EngineKind::Llama => {
+                let llama_bin = match resolve_llama_binary(&base_dir, &cfg) {
+                    Some(p) => p,
+                    None => {
+                        let msg =
+                            "未找到 llama-server，请在 config.yaml 中配置 llamacpp_dir".to_string();
+                        self.set_status(app, EngineStatus::Error(msg.clone()))
+                            .await;
+                        return Err(msg);
+                    }
+                };
+                let model_path = match resolve_model(&base_dir, &cfg) {
+                    Some(p) => p,
+                    None => {
+                        let msg = "未找到模型文件，请将 .gguf 放入 models/ 目录".to_string();
+                        self.set_status(app, EngineStatus::Error(msg.clone()))
+                            .await;
+                        return Err(msg);
+                    }
+                };
+
+                log::info!("启动 llama-server: {}", llama_bin.display());
+                log::info!("使用模型: {}", model_path.display());
+
+                let mut cmd = Command::new(&llama_bin);
+                // 与 Java 版一致的命令行参数
+                cmd.arg("-m").arg(&model_path)
+                    .arg("--host").arg(LLAMA_HOST)
+                    .arg("--port").arg(LLAMA_PORT.to_string())
+                    .arg("-c").arg(cfg.context_size.to_string())
+                    .arg("--top-k").arg(cfg.top_k.to_string())
+                    .arg("--repeat-penalty").arg(cfg.repeat_penalty.to_string());
+
+                // 设置工作目录到 binary 所在目录（Windows 上 DLL 搜索依赖此）
+                if let Some(bin_dir) = llama_bin.parent() {
+                    cmd.current_dir(bin_dir);
+                }
+                cmd
+            }
+            EngineKind::Mlx => {
+                // 编译期门控：非 macOS 不会编译此分支（上方运行时判断兜底显式配置）
+                #[cfg(target_os = "macos")]
+                {
+                    let launcher = match crate::mlx::detect_launcher(&cfg).await {
+                        Ok(l) => l,
+                        Err(msg) => {
+                            self.set_status(app, EngineStatus::Error(msg.clone()))
+                                .await;
+                            return Err(msg);
+                        }
+                    };
+                    let model_path = match resolve_mlx_model(&base_dir, &cfg) {
+                        Some(p) => p,
+                        None => {
+                            let msg = "未找到 MLX 模型目录（需含 *.safetensors），请在 config.yaml 的 mlx_model 配置本地模型路径".to_string();
+                            self.set_status(app, EngineStatus::Error(msg.clone()))
+                                .await;
+                            return Err(msg);
+                        }
+                    };
+
+                    log::info!(
+                        "启动 mlx_lm.server: {} {}",
+                        launcher.program.display(),
+                        launcher.prefix_args.join(" ")
+                    );
+                    log::info!("使用模型: {}", model_path.display());
+
+                    let mut cmd = Command::new(&launcher.program);
+                    cmd.args(launcher.prefix_args)
+                        .arg("--model").arg(&model_path)
+                        .arg("--host").arg(LLAMA_HOST)
+                        .arg("--port").arg(LLAMA_PORT.to_string());
+                    cmd
+                }
+                // 非 macOS 编译不到这里；unreachable 保持类型完整
+                #[cfg(not(target_os = "macos"))]
+                {
+                    unreachable!("MLX 引擎仅支持 macOS")
+                }
+            }
+        };
 
         // 平台特定：Windows 加 CREATE_NO_WINDOW + Job Object；Unix 加 setsid
         platform::prepare_command(&mut cmd);
@@ -156,23 +218,23 @@ impl LlamaManager {
         cmd.stderr(std::process::Stdio::piped());
         cmd.kill_on_drop(true); // 额外保险：drop 时 kill（虽然 Job Object 已处理）
 
-        // 4. spawn
+        // 3. spawn
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
-                let msg = format!("启动 llama-server 失败: {e}");
+                let msg = format!("启动引擎进程失败: {e}");
                 self.set_status(app, EngineStatus::Error(msg.clone()))
                     .await;
                 return Err(msg);
             }
         };
 
-        // 5. 绑定 Job Object（Windows）/ setsid 已在 pre_exec 完成（Unix）
+        // 4. 绑定 Job Object（Windows）/ setsid 已在 pre_exec 完成（Unix）
         if let Err(e) = platform::bind_child_to_job(&child) {
             log::warn!("绑定 Job Object 失败（不影响运行）: {e}");
         }
 
-        // 6. 后台 task：排空 stdout + 监听进程退出
+        // 5. 后台 task：排空 stdout + 监听进程退出
         let child_id = child.id();
         if let Some(stdout) = child.stdout.take() {
             let mut stderr = child.stderr.take();
@@ -181,32 +243,30 @@ impl LlamaManager {
                 let stdout_reader = BufReader::new(stdout);
                 let mut stdout_lines = stdout_reader.lines();
                 while let Ok(Some(line)) = stdout_lines.next_line().await {
-                    log::info!("[llama] {line}");
+                    log::info!("[engine] {line}");
                 }
                 if let Some(stderr) = stderr.take() {
                     let stderr_reader = BufReader::new(stderr);
                     let mut stderr_lines = stderr_reader.lines();
                     while let Ok(Some(line)) = stderr_lines.next_line().await {
-                        log::warn!("[llama] {line}");
+                        log::warn!("[engine] {line}");
                     }
                 }
             });
         }
 
-        // 7. 监听进程意外退出（异步 task 持有 child 的等待权，但我们改用状态轮询）
-        //    注意：我们不在后台 task 里 await child.wait()，因为那样会夺走 child 的所有权。
-        //    改为：在 stop() 和 health 检查中处理退出检测。
-        //    这里记录 PID 供调试。
-        log::info!("llama-server PID: {:?}", child_id);
+        // 6. 监听进程意外退出（异步 task 持有 child 的 wait 权限会夺走所有权，
+        //    改为在 stop() 和探针轮询中处理退出检测。这里记录 PID 供调试。）
+        log::info!("引擎进程 PID: {:?}", child_id);
 
-        // 8. 存入 child
+        // 7. 存入 child
         {
             let mut guard = self.child.lock().await;
             *guard = Some(child);
         }
 
-        // 9. 轮询 health
-        match self.wait_ready().await {
+        // 8. 轮询就绪探针
+        match self.wait_ready(cfg.engine).await {
             Ok(()) => {
                 self.set_status(app, EngineStatus::Ready).await;
                 Ok(())
@@ -214,7 +274,7 @@ impl LlamaManager {
             Err(e) => {
                 // 启动超时或进程退出：清理 child
                 self.kill_child().await;
-                let msg = format!("llama-server 启动失败: {e}");
+                let msg = format!("引擎启动失败: {e}");
                 self.set_status(app, EngineStatus::Error(msg.clone()))
                     .await;
                 Err(msg)
@@ -222,17 +282,18 @@ impl LlamaManager {
         }
     }
 
-    /// 停止 llama-server。优雅退出 + 超时强杀。
+    /// 停止引擎。优雅退出 + 超时强杀。
     pub async fn stop(&self, app: AppHandle) -> Result<(), String> {
         self.kill_child().await;
         self.set_status(app, EngineStatus::Stopped).await;
-        log::info!("llama-server 已停止");
+        log::info!("引擎已停止");
         Ok(())
     }
 
-    /// 健康检查：GET /health。
+    /// 健康检查。llama 用 /health，mlx 用 /v1/models（mlx_lm.server 无 /health）。
     pub async fn health(&self) -> bool {
-        let url = format!("{}/health", self.base_url());
+        let engine = self.config.lock().await.engine;
+        let url = format!("{}{}", self.base_url(), probe_path(engine));
         match self.http.get(&url).send().await {
             Ok(resp) => resp.status().is_success(),
             Err(_) => false,
@@ -317,10 +378,11 @@ impl LlamaManager {
 
     // ===== 内部方法 =====
 
-    /// 轮询 /health 直到 200 或超时。
-    async fn wait_ready(&self) -> Result<(), String> {
-        let deadline = std::time::Instant::now() + Duration::from_secs(READY_TIMEOUT_SECS);
-        let url = format!("{}/health", self.base_url());
+    /// 轮询就绪探针直到 200 或超时（llama 60s / mlx 120s）。
+    async fn wait_ready(&self, engine: EngineKind) -> Result<(), String> {
+        let timeout_secs = ready_timeout_secs(engine);
+        let deadline = std::time::Instant::now() + Duration::from_secs(timeout_secs);
+        let url = format!("{}{}", self.base_url(), probe_path(engine));
 
         while std::time::Instant::now() < deadline {
             // 检查子进程是否已退出（避免对一个死进程无限轮询）
@@ -330,7 +392,7 @@ impl LlamaManager {
                     // try_wait 不阻塞，返回 None 表示仍在运行
                     match child.try_wait() {
                         Ok(Some(status)) => {
-                            return Err(format!("llama-server 进程已退出: {status}"));
+                            return Err(format!("引擎进程已退出: {status}"));
                         }
                         Ok(None) => {} // 仍在运行，继续
                         Err(e) => {
@@ -349,7 +411,7 @@ impl LlamaManager {
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
-        Err(format!("llama-server 启动超时（{READY_TIMEOUT_SECS}秒）"))
+        Err(format!("引擎启动超时（{timeout_secs}秒）"))
     }
 
     /// 杀死子进程：先 kill（tokio Child::kill 是 TerminateProcess / SIGKILL），
@@ -380,5 +442,21 @@ impl LlamaManager {
         }
         // emit 事件给前端。忽略发送失败（例如没有监听者）
         let _ = app.emit("engine://status", &status);
+    }
+}
+
+/// 引擎的就绪探针路径。llama-server 有 /health；mlx_lm.server 用 /v1/models。
+fn probe_path(engine: EngineKind) -> &'static str {
+    match engine {
+        EngineKind::Llama => "/health",
+        EngineKind::Mlx => "/v1/models",
+    }
+}
+
+/// 引擎的就绪轮询超时（秒）。
+fn ready_timeout_secs(engine: EngineKind) -> u64 {
+    match engine {
+        EngineKind::Llama => READY_TIMEOUT_LLAMA_SECS,
+        EngineKind::Mlx => READY_TIMEOUT_MLX_SECS,
     }
 }

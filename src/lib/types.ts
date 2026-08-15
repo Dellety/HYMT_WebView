@@ -36,6 +36,8 @@ export type TranslateResult =
 
 /** 应用配置。对应 Rust `AppConfig`。 */
 export interface AppConfig {
+  /** 引擎类型（Rust 端已把 auto 解析为具体值）。 */
+  engine: "llama" | "mlx";
   llamacpp_dir: string;
   model: string;
   temperature: number;
@@ -48,6 +50,10 @@ export interface AppConfig {
   target_language: string;
   auto_start: boolean;
   force_kill_on_exit: boolean;
+  /** MLX 引擎：Python / mlx_lm.server 脚本路径（空=自动探测）。仅 macOS。 */
+  mlx_python: string;
+  /** MLX 引擎：本地模型目录（空=自动扫描 models/）。仅 macOS。 */
+  mlx_model: string;
 }
 
 /** 支持的目标语言列表（与 Rust SUPPORTED_LANGUAGES 对齐，含 "auto"）。

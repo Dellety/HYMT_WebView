@@ -1,8 +1,27 @@
 # 本地翻译器配置
 # 修改后重启应用生效
 
+# ===== 引擎 =====
+# llama: llama.cpp（跨平台，模型为 models/ 下的 .gguf）
+# mlx:   Apple Silicon MLX 引擎（仅 macOS，需已安装 mlx-lm，模型为本地 safetensors 目录）
+# auto:  按平台默认（macOS→mlx，Windows→llama）
+engine: auto
+
+# ===== MLX 引擎（仅 macOS）=====
+# Python 解释器或 mlx_lm.server 脚本路径。留空自动探测
+# （uv tool / pipx / python.org / Homebrew / conda 常见安装位置）。
+# 该环境需已安装 mlx-lm: uv tool install mlx-lm 或 pip install mlx-lm
+mlx_python: ""
+# 本地模型目录（需含 *.safetensors，不会自动下载）。支持：
+#   - 绝对路径（如 /Users/xxx/Models/Hy-MT2-1.8B-4bit）
+#   - 相对路径（相对本配置文件所在目录，含 models/xxx 写法）
+#   - models/ 目录下的子目录名
+# 留空自动选取 models/ 下含 safetensors 的最大子目录。
+# 模型获取示例: huggingface-cli download mlx-community/Hy-MT2-1.8B-4bit --local-dir <目录>
+mlx_model: ""
+
 # ===== 引擎生命周期 =====
-# 应用启动时是否自动加载引擎（spawn llama-server）。
+# 应用启动时是否自动加载引擎（spawn llama-server / mlx_lm.server）。
 # true: 启动即加载（默认，开箱即用）
 # false: 需手动点击界面上的「启动引擎」按钮
 auto_start: true

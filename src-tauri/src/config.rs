@@ -9,9 +9,55 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+/// 推理引擎类型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EngineKind {
+    /// llama.cpp（跨平台，模型为 models/ 下的 .gguf）
+    Llama,
+    /// Apple MLX（仅 macOS，模型为本地 safetensors 目录，需已安装 mlx-lm）
+    Mlx,
+}
+
+/// 平台默认引擎：macOS → MLX（Apple Silicon 原生加速），其它 → llama.cpp。
+fn platform_default_engine() -> EngineKind {
+    if cfg!(target_os = "macos") {
+        EngineKind::Mlx
+    } else {
+        EngineKind::Llama
+    }
+}
+
+/// `engine` 字段的容错反序列化：
+/// - `llama` / `mlx`：按指定
+/// - `auto` / 空 / 省略：按平台默认
+/// - 其它值：警告 + 平台默认（对齐 normalize_target_language 的宽松风格）
+fn deserialize_engine<'de, D>(deserializer: D) -> Result<EngineKind, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw: Option<String> = Option::deserialize(deserializer)?;
+    Ok(match raw.as_deref().map(str::trim) {
+        None | Some("") | Some("auto") => platform_default_engine(),
+        Some("llama") => EngineKind::Llama,
+        Some("mlx") => EngineKind::Mlx,
+        Some(other) => {
+            log::warn!("未识别的 engine '{other}'，回退平台默认（auto）");
+            platform_default_engine()
+        }
+    })
+}
+
 /// 应用配置。字段名与 `config.yaml` 中的 key 一一对应（serde 默认小写）。
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct AppConfig {
+    /// 推理引擎。`auto`（默认）按平台取默认值。
+    #[serde(
+        deserialize_with = "deserialize_engine",
+        default = "platform_default_engine"
+    )]
+    pub engine: EngineKind,
+
     /// llama.cpp 所在目录或可执行文件路径。空表示自动检测。
     #[serde(default)]
     pub llamacpp_dir: String,
@@ -48,11 +94,21 @@ pub struct AppConfig {
     /// 关闭窗口时：true=强制清理进程；false=前端弹窗确认。
     #[serde(default = "default_true")]
     pub force_kill_on_exit: bool,
+
+    // ===== MLX 引擎专用 =====
+    /// Python 解释器或 mlx_lm.server 脚本路径。空表示自动探测。
+    #[serde(default)]
+    pub mlx_python: String,
+    /// 本地 MLX 模型目录（含 *.safetensors）。支持绝对/相对路径或 models/ 下子目录名。
+    /// 空表示自动选取 models/ 下含 safetensors 的最大子目录。不做自动下载。
+    #[serde(default)]
+    pub mlx_model: String,
 }
 
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            engine: platform_default_engine(),
             llamacpp_dir: String::new(),
             model: default_model(),
             temperature: default_temperature(),
@@ -64,6 +120,8 @@ impl Default for AppConfig {
             target_language: default_target_language(),
             auto_start: default_true(),
             force_kill_on_exit: default_true(),
+            mlx_python: String::new(),
+            mlx_model: String::new(),
         }
     }
 }
@@ -366,8 +424,79 @@ pub fn resolve_model(base_dir: &Path, cfg: &AppConfig) -> Option<PathBuf> {
     Some(candidates.remove(0).1)
 }
 
+/// 为 MLX 引擎解析本地模型目录。**不做自动下载**，模型须已存在。
+///
+/// 解析顺序：
+/// 1. 配置的 `mlx_model` 非空：
+///    - 绝对路径 → 目录存在即用
+///    - 相对路径 → 相对 base_dir（含 `models/xxx` 写法）
+///    - 裸名字 → base_dir/models/<名字>
+///    - 均无效 → None（明确报配置错误，不回退自动扫描）
+/// 2. 为空：扫描 models/ 下含 *.safetensors 的子目录，取权重总大小最大者
+///    （对齐 gguf「取最大文件」的既有行为）
+pub fn resolve_mlx_model(base_dir: &Path, cfg: &AppConfig) -> Option<PathBuf> {
+    let configured = cfg.mlx_model.trim();
+    if !configured.is_empty() {
+        let raw = PathBuf::from(configured);
+        let candidates: Vec<PathBuf> = if raw.is_absolute() {
+            vec![raw]
+        } else {
+            vec![base_dir.join(&raw), base_dir.join("models").join(&raw)]
+        };
+        for p in &candidates {
+            if is_mlx_model_dir(p) {
+                return Some(p.clone());
+            }
+        }
+        log::warn!(
+            "配置的 mlx_model '{}' 不是有效的模型目录（需包含 *.safetensors）",
+            configured
+        );
+        return None;
+    }
+
+    let mut candidates: Vec<(u64, PathBuf)> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(base_dir.join("models")) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if let Some(size) = dir_safetensors_size(&path) {
+                    candidates.push((size, path));
+                }
+            }
+        }
+    }
+    if candidates.is_empty() {
+        return None;
+    }
+    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    Some(candidates.remove(0).1)
+}
+
+/// 目录是否像一个 MLX 模型目录：存在且含至少一个 .safetensors。
+fn is_mlx_model_dir(p: &Path) -> bool {
+    p.is_dir() && dir_safetensors_size(p).is_some()
+}
+
+/// 统计目录内 *.safetensors 的总大小；一个都没有则返回 None。
+fn dir_safetensors_size(dir: &Path) -> Option<u64> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut total = 0u64;
+    let mut found = false;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if let Some(ext) = path.extension() {
+            if ext.eq_ignore_ascii_case("safetensors") {
+                found = true;
+                total += entry.metadata().map(|m| m.len()).unwrap_or(0);
+            }
+        }
+    }
+    if found { Some(total) } else { None }
+}
+
 /// 极简 `which`：不依赖第三方 crate，检查 PATH 中是否存在可执行文件。
-fn which_minimal(exe: &str) -> bool {
+pub(crate) fn which_minimal(exe: &str) -> bool {
     let path_env = match std::env::var_os("PATH") {
         Some(p) => p,
         None => return false,

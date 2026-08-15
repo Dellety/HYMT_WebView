@@ -9,19 +9,20 @@
 
 ## 项目概述（当前架构）
 
-基于 Tauri 2 + Rust + Svelte + llama.cpp + 腾讯 Hy 翻译模型的本地翻译桌面应用。跨平台（Windows/Mac），单一代码库。提供引擎加载/卸载按钮，进程防残留（Job Object / 进程组）。
+基于 Tauri 2 + Rust + Svelte + llama.cpp/MLX + 腾讯 Hy 翻译模型的本地翻译桌面应用。跨平台（Windows/Mac），单一代码库。提供引擎加载/卸载按钮，进程防残留（Job Object / 进程组）。
 
 ### 新架构关键文件
 
 | 文件 | 用途 |
 |------|------|
 | `src-tauri/src/lib.rs` | Tauri 入口、commands、setup、窗口事件 |
-| `src-tauri/src/llama.rs` | 引擎管理状态机（spawn/stop/health/translate）|
-| `src-tauri/src/translate.rs` | 翻译逻辑 + 提示词 |
-| `src-tauri/src/config.rs` | serde_yaml 配置加载 |
+| `src-tauri/src/engine.rs` | 引擎管理状态机（llama.cpp / MLX 双引擎，spawn/stop/health/translate）|
+| `src-tauri/src/mlx.rs` | MLX 启动器探测链（仅 macOS：uv/pipx/python.org/Homebrew/conda）|
+| `src-tauri/src/translate.rs` | 翻译逻辑 + 提示词（OpenAI 兼容，双引擎通用）|
+| `src-tauri/src/config.rs` | serde_yaml 配置加载 + EngineKind/模型路径解析 |
 | `src-tauri/src/platform/` | 平台特定（Windows Job Object / Unix 进程组）|
 | `src/lib/` | Svelte 前端（api.ts、events.ts、detect.ts、components/）|
-| `config.yaml` | 配置（新增 `auto_start`、`force_kill_on_exit`）|
+| `config.yaml` | 配置（`engine`、`mlx_*`、`auto_start`、`force_kill_on_exit` 等）|
 
 ---
 
@@ -222,3 +223,17 @@ Mac + Q4_K_M 模型全方向测试通过：
   - 模态框「停止引擎并退出」→ `engineStop()` → 监听器收到 Stopped → `destroyWindow()`；1.5s 超时兜底
 - **实测**：启动正常，引擎加载到 PID；类型检查（svelte-check）0 错 0 警告；cargo build --release 通过
 - dmg 已重新打包
+
+### #14 [completed] macOS MLX 引擎支持（feature/mlx-engine 分支）
+- **选型**：`mlx_lm.server`（mlx-lm 官方 OpenAI 兼容 server），与 llama-server 同构（同端口 7780、同 `/v1/chat/completions`），**translate.rs 零改动**；就绪探针 llama=`/health`、mlx=`/v1/models`，超时 60s/120s
+- **配置**（config.yaml，切换引擎重启生效，不做 UI 切换）：
+  - `engine: llama|mlx|auto`，`auto`=macOS→mlx、Windows→llama（mac 默认 MLX）；容错反序列化，非法值回退平台默认
+  - `mlx_python`：留空自动探测；`mlx_model`：**仅本地路径，不自动下载**（绝对/相对/models 子目录名；空则扫描 models/ 下含 safetensors 的最大子目录）
+- **探测链**（mlx.rs，仅 macOS 编译）：`mlx_python` → `~/.local/bin/mlx_lm.server`(uv/pipx) → pipx venv → python.org Frameworks(版本降序) → Homebrew(arm+Intel) → conda → PATH python3；python 类候选逐个 `import mlx_lm` 验证(30s 超时)。原因：Finder 启动的 GUI 应用 PATH 只有 /usr/bin:/bin
+- **重构**：`llama.rs`→`engine.rs`、`LlamaManager`→`EngineManager`（llama 分支逻辑不变）；顺手清理 #11 遗留的 unix.rs 未使用 import 警告
+- **非 macOS 显式配 engine: mlx** → 启动即报错提示改 llama
+- **实测**（本机 macOS 26.5 arm64）：
+  - MLX：探测命中 python.org 3.13 → `python -m mlx_lm.server` → **9 秒就绪**；en→zh / zh→en / de→zh 三方向翻译正确
+  - llama 回归：3 秒就绪，翻译正常
+  - 环境注：本机 mlx-lm 0.29.1 + transformers 4.57 加载新模型 repo 报 `Tokenizer class TokenizersBackend does not exist`，升级 mlx-lm 0.31.3 + transformers 5.15 解决（**副作用：全局 python 的 starlette 升到 1.3.1，与已有 gradio 6.8.0 声明的 <1.0 冲突，若 gradio 异常需处理**）
+  - cargo check / svelte-check 0 错 0 警
