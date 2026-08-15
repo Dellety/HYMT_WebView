@@ -1,23 +1,67 @@
+# ============================================================
 # 本地翻译器配置
-# 修改后重启应用生效
+# 修改后需重启应用生效
+#
+# 配置文件实际位置（应用读取的是这份，不是安装目录里的）：
+#   macOS:   ~/Library/Application Support/HYMTTranslator/config.yaml
+#            （访达「前往 → 前往文件夹」粘贴上面的路径即可到达）
+#   Windows: 应用 exe 同目录下的 config.yaml
+# ============================================================
 
-# ===== 引擎 =====
-# llama: llama.cpp（跨平台，模型为 models/ 下的 .gguf）
-# mlx:   Apple Silicon MLX 引擎（仅 macOS，需已安装 mlx-lm，模型为本地 safetensors 目录）
-# auto:  按平台默认（macOS→mlx，Windows→llama）
+# ============================================================
+# 引擎选择（两种引擎共用本机 7780 端口，同一时间只运行一个）
+# ------------------------------------------------------------
+# auto:  按平台自动选择（默认）—— macOS 用 MLX，Windows 用 llama.cpp
+# llama: llama.cpp 引擎（跨平台；Windows 只能选这个）
+#        → 使用下方 llamacpp_dir + model（.gguf）两段配置
+# mlx:   MLX 引擎（仅 macOS，Apple Silicon 原生加速，推荐）
+#        → 使用下方 mlx_python + mlx_model 两段配置
+#
+# 两套引擎的配置可以同时保留，切换 engine 字段即切换用哪套，互不影响。
+# ============================================================
 engine: auto
 
-# ===== MLX 引擎（仅 macOS）=====
-# Python 解释器或 mlx_lm.server 脚本路径。留空自动探测
-# （uv tool / pipx / python.org / Homebrew / conda 常见安装位置）。
-# 该环境需已安装 mlx-lm: uv tool install mlx-lm 或 pip install mlx-lm
+# ============================================================
+# MLX 引擎（仅 macOS；engine 为 mlx 或 auto 时读取本段）
+# ============================================================
+
+# 运行 mlx_lm.server 的 Python 环境。
+# 一般留空 "" 即可 —— 应用会按顺序自动探测：
+#   1. ~/.local/bin/mlx_lm.server     （uv tool install / pipx install 的安装位置）
+#   2. pipx 的独立虚拟环境
+#   3. python.org 安装的 Python       （/Library/Frameworks/Python.framework/...）
+#   4. Homebrew 安装的 Python         （/opt/homebrew 或 /usr/local）
+#   5. conda 环境（~/miniconda3 等）
+#   6. 系统 PATH 中的 python3
+#
+# 前置条件 —— 先在任意一个 Python 环境里安装 mlx-lm（任选其一）：
+#   uv tool install mlx-lm            （推荐）
+#   pipx install mlx-lm
+#   pip install mlx-lm
+#
+# 仅当自动探测失败（点「启动引擎」报「未找到已安装 mlx-lm 的 Python 环境」）时，
+# 才需要手动指定，两种写法：
+#   指向已装 mlx-lm 的 Python 解释器：
+#     mlx_python: /Users/你的用户名/.venv/bin/python3
+#   或指向 mlx_lm.server 启动脚本：
+#     mlx_python: /Users/你的用户名/.local/bin/mlx_lm.server
 mlx_python: ""
-# 本地模型目录（需含 *.safetensors，不会自动下载）。支持：
-#   - 绝对路径（如 /Users/xxx/Models/Hy-MT2-1.8B-4bit）
-#   - 相对路径（相对本配置文件所在目录，含 models/xxx 写法）
-#   - models/ 目录下的子目录名
-# 留空自动选取 models/ 下含 safetensors 的最大子目录。
-# 模型获取示例: huggingface-cli download mlx-community/Hy-MT2-1.8B-4bit --local-dir <目录>
+
+# MLX 模型目录（包含 *.safetensors 文件的文件夹）。
+# 注意：应用【不会】自动下载模型，需先用下面的命令自行下载。
+#
+# 三种写法都支持（任选其一）：
+#   绝对路径:                 /Users/你的用户名/Models/Hy-MT2-1.8B-4bit
+#   相对本配置文件所在目录:    models/Hy-MT2-1.8B-4bit
+#   仅 models/ 下的子目录名:   Hy-MT2-1.8B-4bit
+# 留空 "" 则自动选用 models/ 目录下含 safetensors 的最大子目录。
+#
+# 模型下载命令（国内加速可先执行: export HF_ENDPOINT=https://hf-mirror.com）：
+#   huggingface-cli download mlx-community/Hy-MT2-1.8B-4bit --local-dir ~/Models/Hy-MT2-1.8B-4bit
+#
+# 常用量化档位（同一模型的 MLX 转换版）：
+#   mlx-community/Hy-MT2-1.8B-4bit    约 1.1GB（推荐，省内存）
+#   mlx-community/Hy-MT2-1.8B-8bit    约 1.9GB（质量更好）
 mlx_model: ""
 
 # ===== 引擎生命周期 =====
@@ -31,7 +75,7 @@ auto_start: true
 # false: 弹窗确认 —— 引擎运行时关闭会弹出确认对话框
 force_kill_on_exit: true
 
-# ===== llama.cpp 路径 =====
+# ===== llama.cpp 路径（engine 为 llama 或 auto(Windows) 时读取本段）=====
 # llama.cpp 所在目录（包含 llama-server 可执行文件的目录），或直接指向可执行文件。
 # 留空则按以下顺序自动检测：
 #   1. 本目录下的 llama-*-bin-* 子目录（Windows 常见分发格式）
@@ -40,7 +84,7 @@ force_kill_on_exit: true
 # 示例: /opt/homebrew/bin, C:\llama.cpp, ./llama-b3974-bin-win-avx2
 llamacpp_dir: ./llama
 
-# ===== 模型 =====
+# ===== llama.cpp 模型（仅 llama 引擎）=====
 # models/ 目录下的 .gguf 文件名。若该文件不存在，则自动选取 models/ 下最大的 .gguf。
 model: Hy-MT2-1.8B-Q8_0.gguf
 
