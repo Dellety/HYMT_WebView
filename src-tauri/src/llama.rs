@@ -26,9 +26,6 @@ use tokio::sync::Mutex;
 
 /// llama-server 监听地址（仅回环，与 Java 版一致）。
 pub const LLAMA_HOST: &str = "127.0.0.1";
-pub const LLAMA_PORT: u16 = 7780;
-/// llama-server ready 轮询上限：60 秒。
-const READY_TIMEOUT_SECS: u64 = 60;
 
 /// 引擎状态。前端通过事件订阅，展示状态指示灯与按钮。
 #[derive(Debug, Clone, serde::Serialize, PartialEq, Eq)]
@@ -61,6 +58,10 @@ pub struct LlamaManager {
     http: reqwest::Client,
     /// 应用配置快照（引擎启动时解析路径用）。
     config: Arc<Mutex<AppConfig>>,
+    /// llama-server 监听端口（启动时从 config 读取，运行期不变）。
+    port: u16,
+    /// 引擎就绪轮询超时秒数（启动时从 config 读取，运行期不变）。
+    ready_timeout: u64,
 }
 
 impl LlamaManager {
@@ -70,17 +71,21 @@ impl LlamaManager {
             .connect_timeout(Duration::from_secs(5))
             .build()
             .expect("构造 HTTP 客户端失败");
+        let port = config.llama_port;
+        let ready_timeout = config.ready_timeout_secs;
         Self {
             child: Arc::new(Mutex::new(None)),
             status: Arc::new(Mutex::new(EngineStatus::Stopped)),
             http,
             config: Arc::new(Mutex::new(config)),
+            port,
+            ready_timeout,
         }
     }
 
     /// llama-server 的 base URL。
     fn base_url(&self) -> String {
-        format!("http://{}:{}", LLAMA_HOST, LLAMA_PORT)
+        format!("http://{}:{}", LLAMA_HOST, self.port)
     }
 
     /// 启动 llama-server。
@@ -138,15 +143,21 @@ impl LlamaManager {
         let mut cmd = Command::new(&llama_bin);
         cmd.arg("-m").arg(&model_path)
             .arg("--host").arg(LLAMA_HOST)
-            .arg("--port").arg(LLAMA_PORT.to_string())
+            .arg("--port").arg(self.port.to_string())
             .arg("-c").arg(cfg.context_size.to_string())
             .arg("--top-k").arg(cfg.top_k.to_string())
             .arg("--repeat-penalty").arg(cfg.repeat_penalty.to_string());
 
         // 设置工作目录到 binary 所在目录（Windows 上 DLL 搜索依赖此）
-        if let Some(bin_dir) = llama_bin.parent() {
+        let work_dir = llama_bin.parent().map(|p| p.to_path_buf());
+        if let Some(bin_dir) = &work_dir {
+            log::info!("工作目录: {}", bin_dir.display());
             cmd.current_dir(bin_dir);
         }
+        log::info!("命令行: {} -m {} --host {} --port {} -c {} --top-k {} --repeat-penalty {}",
+            llama_bin.display(), model_path.display(),
+            LLAMA_HOST, self.port,
+            cfg.context_size, cfg.top_k, cfg.repeat_penalty);
 
         // 平台特定：Windows 加 CREATE_NO_WINDOW + Job Object；Unix 加 setsid
         platform::prepare_command(&mut cmd);
@@ -319,10 +330,14 @@ impl LlamaManager {
 
     /// 轮询 /health 直到 200 或超时。
     async fn wait_ready(&self) -> Result<(), String> {
-        let deadline = std::time::Instant::now() + Duration::from_secs(READY_TIMEOUT_SECS);
+        let start = std::time::Instant::now();
+        let deadline = start + Duration::from_secs(self.ready_timeout);
         let url = format!("{}/health", self.base_url());
+        log::info!("开始轮询 {url} (最多 {}秒)", self.ready_timeout);
 
+        let mut round = 0u32;
         while std::time::Instant::now() < deadline {
+            round += 1;
             // 检查子进程是否已退出（避免对一个死进程无限轮询）
             {
                 let mut guard = self.child.lock().await;
@@ -330,10 +345,12 @@ impl LlamaManager {
                     // try_wait 不阻塞，返回 None 表示仍在运行
                     match child.try_wait() {
                         Ok(Some(status)) => {
+                            log::error!("[轮询#{round}] 进程已退出: {status}");
                             return Err(format!("llama-server 进程已退出: {status}"));
                         }
                         Ok(None) => {} // 仍在运行，继续
                         Err(e) => {
+                            log::error!("[轮询#{round}] 检查进程状态失败: {e}");
                             return Err(format!("检查进程状态失败: {e}"));
                         }
                     }
@@ -342,14 +359,32 @@ impl LlamaManager {
                 }
             }
 
-            if let Ok(resp) = self.http.get(&url).send().await {
-                if resp.status().is_success() {
-                    return Ok(());
+            match self.http.get(&url).send().await {
+                Ok(resp) => {
+                    let code = resp.status().as_u16();
+                    if resp.status().is_success() {
+                        log::info!("[轮询#{round}] 就绪! (HTTP {code}, 启动后 {:.1}秒)",
+                            start.elapsed().as_secs_f64());
+                        return Ok(());
+                    }
+                    log::warn!("[轮询#{round}] HTTP {code} (启动后 {:.1}秒)",
+                        start.elapsed().as_secs_f64());
+                }
+                Err(e) => {
+                    // 连接失败最常见:进程还没开始监听端口。每 10 轮记录一次详情避免日志太刷屏。
+                    if round % 10 == 1 {
+                        log::warn!("[轮询#{round}] 连接失败: {e} (启动后 {:.1}秒)",
+                            start.elapsed().as_secs_f64());
+                    }
                 }
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
-        Err(format!("llama-server 启动超时（{READY_TIMEOUT_SECS}秒）"))
+        log::error!("轮询超时({}秒),共 {round} 轮", self.ready_timeout);
+        Err(format!(
+            "llama-server 启动超时（{}秒）。若为首次启动，安全软件可能正在审核，可调大 config.yaml 的 ready_timeout_secs 后重试",
+            self.ready_timeout
+        ))
     }
 
     /// 杀死子进程：先 kill（tokio Child::kill 是 TerminateProcess / SIGKILL），

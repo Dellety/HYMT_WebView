@@ -41,6 +41,18 @@ pub struct AppConfig {
     #[serde(default = "default_target_language")]
     pub target_language: String,
 
+    /// llama-server 监听端口（仅回环 127.0.0.1）。
+    /// 默认 7780。若端口被占用/被防火墙拦截，可改为其它空闲端口。
+    #[serde(default = "default_llama_port")]
+    pub llama_port: u16,
+
+    /// 引擎启动就绪轮询超时（秒）。
+    /// 默认 60 秒。企业/受控环境下，安全软件首次运行 llama-server 时
+    /// 可能会扫描挂起十几分钟，此时需调大（如 1200 = 20 分钟）。
+    /// 审核通过后启动会很快，不会因调大而白等（就绪即立即返回）。
+    #[serde(default = "default_ready_timeout_secs")]
+    pub ready_timeout_secs: u64,
+
     // ===== 引擎生命周期（新增）=====
     /// 应用启动时是否自动加载引擎。默认 true。
     #[serde(default = "default_true")]
@@ -62,6 +74,8 @@ impl Default for AppConfig {
             max_tokens: default_max_tokens(),
             context_size: default_context_size(),
             target_language: default_target_language(),
+            llama_port: default_llama_port(),
+            ready_timeout_secs: default_ready_timeout_secs(),
             auto_start: default_true(),
             force_kill_on_exit: default_true(),
         }
@@ -77,6 +91,8 @@ fn default_repeat_penalty() -> f64 { 1.05 }
 fn default_max_tokens() -> u32 { 2048 }
 fn default_context_size() -> u32 { 4096 }
 fn default_target_language() -> String { "auto".into() }
+fn default_llama_port() -> u16 { 7780 }
+fn default_ready_timeout_secs() -> u64 { 60 }
 fn default_true() -> bool { true }
 
 /// 支持的目标语言（用于校验 config 里的 target_language）。
@@ -379,4 +395,49 @@ fn which_minimal(exe: &str) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn llama_port_defaults_to_7780_when_absent() {
+        // 旧格式 config.yaml（无 llama_port 字段）必须能加载，端口默认 7780。
+        // 这保证现有用户的 config.yaml 升级到新版后无需改动即可运行。
+        let yaml = "model: test.gguf\ntemperature: 0.7\n";
+        let cfg: AppConfig = serde_yaml::from_str(yaml).expect("解析失败");
+        assert_eq!(cfg.llama_port, 7780, "缺省 llama_port 必须回退到 7780");
+    }
+
+    #[test]
+    fn llama_port_reads_custom_value() {
+        // 显式配置端口（如目标机换端口规避冲突）。
+        let yaml = "model: test.gguf\nllama_port: 17880\n";
+        let cfg: AppConfig = serde_yaml::from_str(yaml).expect("解析失败");
+        assert_eq!(cfg.llama_port, 17880);
+    }
+
+    #[test]
+    fn default_impl_port_matches_serde_default() {
+        // Default impl 和 serde default 必须一致，避免两条路径产生不同端口。
+        assert_eq!(AppConfig::default().llama_port, default_llama_port());
+        assert_eq!(default_llama_port(), 7780);
+    }
+
+    #[test]
+    fn ready_timeout_defaults_to_60_when_absent() {
+        // 旧 config.yaml（无 ready_timeout_secs）必须默认 60 秒，保证向后兼容。
+        let yaml = "model: test.gguf\n";
+        let cfg: AppConfig = serde_yaml::from_str(yaml).expect("解析失败");
+        assert_eq!(cfg.ready_timeout_secs, 60, "缺省 ready_timeout_secs 必须回退到 60");
+    }
+
+    #[test]
+    fn ready_timeout_reads_custom_value() {
+        // 企业环境下用户调大超时（如 20 分钟）以熬过安全软件首次审核。
+        let yaml = "model: test.gguf\nready_timeout_secs: 1200\n";
+        let cfg: AppConfig = serde_yaml::from_str(yaml).expect("解析失败");
+        assert_eq!(cfg.ready_timeout_secs, 1200);
+    }
 }

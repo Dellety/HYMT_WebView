@@ -34,6 +34,35 @@
     }
   }
 
+  // 慢启动检测：loading 状态超过 30 秒，提示用户可能正在等待安全软件审核。
+  // 企业/受控环境下首次运行 llama-server 时，安全软件会扫描挂起十几分钟。
+  let loadingSince = 0; // loading 开始的时间戳，0 表示未在 loading
+  let slowStart = false; // 是否已进入"慢启动"提示
+  let slowTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function resetLoadingTimer() {
+    if (slowTimer) {
+      clearTimeout(slowTimer);
+      slowTimer = null;
+    }
+    slowStart = false;
+  }
+
+  // 状态变化时管理计时器
+  $: if (status.kind === "loading") {
+    if (loadingSince === 0) {
+      loadingSince = Date.now();
+      resetLoadingTimer();
+      // 30 秒后切换到慢启动提示
+      slowTimer = setTimeout(() => {
+        slowStart = true;
+      }, 30_000);
+    }
+  } else {
+    loadingSince = 0;
+    resetLoadingTimer();
+  }
+
   // 根据状态派生 UI 属性
   $: dotColor = {
     stopped: "bg-slate-400",
@@ -49,19 +78,28 @@
     error: "重启引擎",
   }[status.kind];
 
-  $: statusText = {
-    stopped: "引擎未运行",
-    loading: "正在启动引擎…",
-    ready: "引擎就绪",
-    error: "引擎异常",
-  }[status.kind];
+  // loading 状态下，慢启动时切换到更友好的提示
+  $: statusText = (() => {
+    if (status.kind === "loading" && slowStart) {
+      return "正在等待系统审核…（首次启动可能需 10-20 分钟，请耐心等候）";
+    }
+    return {
+      stopped: "引擎未运行",
+      loading: "正在启动引擎…",
+      ready: "引擎就绪",
+      error: "引擎异常",
+    }[status.kind] as string;
+  })();
 
   $: disabled = status.kind === "loading" || pending;
 
-  // 组件卸载时清理事件监听
+  // 组件卸载时清理事件监听和计时器
   import { onMount, onDestroy } from "svelte";
   onMount(() => {});
-  onDestroy(cleanup);
+  onDestroy(() => {
+    cleanup();
+    if (slowTimer) clearTimeout(slowTimer);
+  });
 </script>
 
 <div class="flex items-center {compact ? 'gap-1.5' : 'gap-2'}">

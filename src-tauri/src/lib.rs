@@ -9,6 +9,7 @@
 
 mod config;
 mod llama;
+mod logging;
 mod platform;
 mod translate;
 
@@ -33,9 +34,9 @@ pub fn run() {
             }
         }))
         .setup(|app| {
-            // 初始化日志（release 下走 stdout，Windows 上无控制台则丢弃）
-            let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
-                .try_init();
+            // 初始化日志:同时写文件(exe 同目录 hymt-translator.log)和 stderr。
+            // release GUI 无控制台,靠文件日志才能诊断目标机问题。
+            logging::init();
 
             // 保障用户资源目录就绪（macOS: ~/Library/Application Support/HYMTTranslator）
             // —— 首次启动写入默认 config.yaml、创建 models/，之后齿轮按钮一定能打开到。
