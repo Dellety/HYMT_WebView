@@ -1,27 +1,31 @@
 # 本地翻译器 (HYMT Translator)
 
-> ⚠️ **架构已迁移（2026-07）**：本项目已从 Java + Web 重写为 **Tauri 2 + Rust + Svelte** 桌面应用。
-> - 旧的 Java 代码归档在 `legacy/`（`TranslatorServer.java`、`web/`、启动脚本），仅供参考。
-> - **不再有 7779 端口、Java、JAR、HTTP 静态服务**。前端由 Tauri WebView 直接渲染。
-> - 新架构：`Svelte 前端 ──invoke──▶ Rust command ──reqwest──▶ llama-server:7780`
-> - 下方内容为旧 Java 版的历史记录，部分仍适用于翻译逻辑，但架构描述已过时。
-> - 新版开发请参考 `README.md` 和 `src-tauri/src/` 下的 Rust 代码。
+> ⚠️ **架构已迁移（2026-07，egui-native 分支）**：本项目经历了两次重写：
+> - Java + Web → `legacy/`（归档参考）
+> - Tauri 2 + Rust + Svelte（WebView2）→ `main` 分支（归档参考）
+> - **当前：Rust 原生 egui（eframe 0.37）**——单 crate、无 WebView2 依赖、无 Node 工具链。
+> - 新架构：`egui UI 线程 ──mpsc 命令──▶ backend 线程(tokio) ──reqwest──▶ llama-server:7780`
+> - 新版开发请参考 `README.md` 和 `src/` 下的 Rust 代码。
 
 ## 项目概述（当前架构）
 
-基于 Tauri 2 + Rust + Svelte + llama.cpp + 腾讯 Hy 翻译模型的本地翻译桌面应用。跨平台（Windows/Mac），单一代码库。提供引擎加载/卸载按钮，进程防残留（Job Object / 进程组）。
+基于 egui 0.37 + tokio + llama.cpp + 腾讯 Hy 翻译模型的本地翻译桌面应用。跨平台（Windows/Mac），单一代码库。提供引擎加载/卸载按钮，进程防残留（Job Object / 进程组 + kill_on_drop）。
 
-### 新架构关键文件
+### 当前架构关键文件
 
 | 文件 | 用途 |
 |------|------|
-| `src-tauri/src/lib.rs` | Tauri 入口、commands、setup、窗口事件 |
-| `src-tauri/src/llama.rs` | 引擎管理状态机（spawn/stop/health/translate）|
-| `src-tauri/src/translate.rs` | 翻译逻辑 + 提示词 |
-| `src-tauri/src/config.rs` | serde_yaml 配置加载 |
-| `src-tauri/src/platform/` | 平台特定（Windows Job Object / Unix 进程组）|
-| `src/lib/` | Svelte 前端（api.ts、events.ts、detect.ts、components/）|
-| `config.yaml` | 配置（新增 `auto_start`、`force_kill_on_exit`）|
+| `src/main.rs` | 入口：日志、单实例、资源目录、backend 线程、eframe |
+| `src/app.rs` | 全部 UI（标题栏/工具栏/双面板/状态栏/退出模态框）|
+| `src/backend.rs` | backend 线程：tokio runtime + 命令循环（mpsc）|
+| `src/llama.rs` | 引擎管理状态机（spawn/stop/health/translate，watch 广播状态）|
+| `src/translate.rs` | 翻译逻辑 + 提示词 |
+| `src/config.rs` | serde_yaml 配置加载（含单元测试）|
+| `src/detect.rs` | 语言检测（CJK 占比 >30% 判中文）|
+| `src/single_instance.rs` | Windows 命名互斥量单实例 |
+| `src/sysopen.rs` | 系统默认程序打开 config.yaml / models/ |
+| `src/platform/` | 平台特定（Windows Job Object / Unix 进程组）|
+| `config.yaml` | 配置（`auto_start`、`force_kill_on_exit`、`llama_port`、`ready_timeout_secs`）|
 
 ---
 
@@ -222,3 +226,29 @@ Mac + Q4_K_M 模型全方向测试通过：
   - 模态框「停止引擎并退出」→ `engineStop()` → 监听器收到 Stopped → `destroyWindow()`；1.5s 超时兜底
 - **实测**：启动正常，引擎加载到 PID；类型检查（svelte-check）0 错 0 警告；cargo build --release 通过
 - dmg 已重新打包
+
+### #14 [completed] GUI 迁移：Tauri WebView2 → Rust 原生 egui（egui-native 分支）
+- **动机**：去掉 WebView2 Runtime 依赖与 Node 工具链，产物为单文件 exe，拷走即用
+- **技术选型**：eframe 0.37（glow 后端 + `system_fonts` 特性——经 DirectWrite/CoreText
+  按需回退系统字体，中文渲染无需手动加载字体文件）
+- **线程模型**：egui UI 线程 ──mpsc 命令──▶ backend 线程（tokio runtime 串行消费）；
+  引擎状态用 `tokio::sync::watch` 广播（`borrow()` 随时读最新值，替代 Tauri 事件订阅）
+- **复用**：config/llama/translate/logging/platform 五个模块原样迁移，
+  仅 llama.rs 去掉 `AppHandle` 参数、emit 改 watch send
+- **UI 移植**：自绘标题栏（拖动/最小化/关闭 + 退出确认 Modal）、工具栏（状态呼吸灯/
+  启停按钮/目标语言下拉/齿轮文件夹按钮）、双面板（清空/复制/字符数/耗时）、底部状态栏；
+  宽 <640 紧凑模式；Enter 翻译（渲染前 `consume_key` 防插入换行）；
+  IME 守卫（`ImeEvent::Preedit/Commit` 后 300ms 内 Enter 不触发翻译）
+- **关闭流程**：✕/Alt+F4 → 引擎运行时 CancelClose 拦截 → force_kill=true 发 StopEngine
+  进 AwaitStop（引擎停或 5 秒超时后真关窗，Job Object 兜底）；false 弹确认模态框
+- **单实例**：Windows 命名互斥量 `Local\HYMTTranslator`，二次启动 FindWindow 激活已有窗口后退出
+- **release 构建**：cargo build --release 3m06s（rustc 1.97.1），cargo test 11 项全过
+- **端到端实测**（独立测试目录 + pack/ 真实 llama-server + Q4_K_M 模型，egui UIAutomation 驱动）：
+  - 启动链路：日志/配置加载 → llama-server spawn（Job Object 绑定无警告）→ 2.5s 就绪 ✓
+  - 英文输入 → en2both 双语结果 + 耗时 0.9s +「已识别：外文 → 中文 & 英语」✓
+  - 中文输入 → zh2en 单语结果 +「已识别：中文 → 英语」✓；复制按钮「已复制!」状态切换 ✓
+  - force_kill_on_exit=true：WM_CLOSE（Alt+F4 等价）→ 自动停引擎 → 应用退出，双进程零残留，端口释放 ✓
+  - force_kill_on_exit=false：WM_CLOSE → 弹「确认退出？」模态框；取消→窗口保留；确认→停引擎退出无残留 ✓
+  - compact：窗口缩至 <640 逻辑宽，状态文字/快捷键提示/「目标」标签隐藏，核心控件保留 ✓
+- **待人工确认**（锁屏环境无法测）：像素级中文渲染效果、真实 IME 组合输入时 Enter 不误触发、
+  标题栏拖动、目标语言下拉展开样式
