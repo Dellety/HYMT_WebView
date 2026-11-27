@@ -41,8 +41,8 @@ egui UI 线程 ──mpsc 命令──▶ backend 线程(tokio runtime) ──re
 
 #### 模型
 下载 Hy 翻译模型 GGUF 文件，放入 `models/` 目录：
-- [Hy-MT2-1.8B-Q4_K_M.gguf](https://huggingface.co/tencent/Hy-Translation/resolve/main/Hy-MT2-1.8B-Q4_K_M.gguf)（推荐，约 1.1GB）
-- [Hy-MT2-1.8B-Q8_0.gguf](https://huggingface.co/tencent/Hy-Translation/resolve/main/Hy-MT2-1.8B-Q8_0.gguf)（更高质量，约 2GB）
+- [Hy-MT3-1.8B-Q4_K_M.gguf](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF)（推荐，约 1.3GB；第三代模型，支持 102 种语言）
+- 更多量化与规格（Q8_0 / 7B 等）见 [tencent/Hy-MT3-1.8B-GGUF](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF) 与 [Hy-MT3 合集](https://huggingface.co/collections/tencent/hy-mt3)
 
 ### 2. 配置
 
@@ -57,7 +57,7 @@ force_kill_on_exit: true      # 关闭窗口时强制清理进程（false=弹窗
 llamacpp_dir:
 
 # 模型文件名
-model: Hy-MT2-1.8B-Q4_K_M.gguf
+model: Hy-MT3-1.8B-Q4_K_M.gguf
 
 # llama-server 端口（仅回环；端口冲突时改这里）
 llama_port: 7780

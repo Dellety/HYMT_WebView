@@ -83,7 +83,7 @@ impl Default for AppConfig {
 }
 
 // ---- 默认值函数（serde 无法直接用字面量，需函数引用）----
-fn default_model() -> String { "Hy-MT2-1.8B-Q4_K_M.gguf".into() }
+fn default_model() -> String { "Hy-MT3-1.8B-Q4_K_M.gguf".into() }
 fn default_temperature() -> f64 { 0.7 }
 fn default_top_p() -> f64 { 0.6 }
 fn default_top_k() -> u32 { 20 }
@@ -100,7 +100,7 @@ fn default_true() -> bool { true }
 ///
 /// 注意：此列表基于 Hy-MT2-1.8B 模型的实测能力筛选。
 /// 模型对法语/俄语遵循度差（会原样返回不翻译），故未列入。
-/// 如更换模型可重新评估扩展。
+/// 当前默认模型 Hy-MT3-1.8B 官方支持 102 种语言，如需可重新评估扩展此列表。
 pub const SUPPORTED_LANGUAGES: &[&str] = &[
     "auto",
     "English",

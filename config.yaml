@@ -23,7 +23,7 @@ llamacpp_dir: ./llama
 
 # ===== 模型 =====
 # models/ 目录下的 .gguf 文件名。若该文件不存在，则自动选取 models/ 下最大的 .gguf。
-model: Hy-MT2-1.8B-Q8_0.gguf
+model: Hy-MT3-1.8B-Q4_K_M.gguf
 
 # ===== llama-server 端口 =====
 # llama-server 监听的本地端口（仅 127.0.0.1，不对外暴露）。
@@ -47,7 +47,7 @@ context_size: 4096
 
 # ===== 目标语言 =====
 # auto: 自动检测（默认，中文→英文，外文→中英双语）
-# 或指定固定目标语言（实测 Hy-MT2-1.8B 支持良好的语言）：
+# 或指定固定目标语言（实测 Hy-MT 系列支持良好的语言）：
 #   English / Chinese / Japanese / Korean / German / Spanish
 # 指定后，无论输入什么语言都翻译到该语言。
 target_language: auto

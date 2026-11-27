@@ -227,6 +227,17 @@ Mac + Q4_K_M 模型全方向测试通过：
 - **实测**：启动正常，引擎加载到 PID；类型检查（svelte-check）0 错 0 警告；cargo build --release 通过
 - dmg 已重新打包
 
+### #15 [completed] 默认模型切换到 Hy-MT3-1.8B
+- **背景**：腾讯 2026-11 发布第三代翻译模型 Hy-MT3（1.8B/7B/30B-A3B），官方支持 102 种语言
+- **变更**：`config.rs default_model()`、`config.yaml` 模板、README 的默认模型名从
+  Hy-MT2 改为 `Hy-MT3-1.8B-Q4_K_M.gguf`（[tencent/Hy-MT3-1.8B-GGUF](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF)）
+- **pack/models/**：放入 Hy-MT3-1.8B-Q4_K_M.gguf（1.25GB），Hy-MT2 保留作为备用
+- **实测**（egui UI + 真实引擎）：1.5s 就绪；中文 → 英语质量良好（0.7s）；
+  **法语 → 中英双语正常输出（0.9s）** —— Hy-MT2 时代法语遵循度差（原样返回），
+  Hy-MT3 已解决，印证 102 语言支持
+- **遗留**：SUPPORTED_LANGUAGES 仍为 Hy-MT2 时代的 7 项筛选列表，Hy-MT3 下可评估扩展
+  （如补回法语/俄语），属产品决策暂未改动
+
 ### #14 [completed] GUI 迁移：Tauri WebView2 → Rust 原生 egui（egui-native 分支）
 - **动机**：去掉 WebView2 Runtime 依赖与 Node 工具链，产物为单文件 exe，拷走即用
 - **技术选型**：eframe 0.37（glow 后端 + `system_fonts` 特性——经 DirectWrite/CoreText
