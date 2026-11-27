@@ -1,12 +1,6 @@
-# ===== Node / 前端 =====
-node_modules/
-dist/
-*.log
-
-# ===== Rust / Tauri =====
-src-tauri/target/
+# ===== Rust =====
+/target/
 # 注意：Cargo.lock 对于二进制应用应该提交（保证可复现构建），故不忽略
-src-tauri/gen/schemas/
 
 # ===== 模型与运行时（不提交大文件，用户自备）=====
 models/
@@ -38,4 +32,4 @@ Thumbs.db
 .codegraph/
 
 # ===== 图标源（保留生成结果，忽略中间产物按需）=====
-# src-tauri/icons/ 提交（体积小），icons-src 可选
+# icons/ 提交（体积小），icons-src 可选

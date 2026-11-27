@@ -1,0 +1,71 @@
+[package]
+name = "hymt-translator"
+version = "1.1.0"
+description = "本地翻译器 - Rust 原生 egui + llama.cpp"
+authors = ["Dellety"]
+edition = "2021"
+rust-version = "1.95"
+
+[[bin]]
+name = "hymt-translator"
+path = "src/main.rs"
+
+[dependencies]
+# GUI：egui 0.37 + glow 后端（比 wgpu 编译快、二进制小）。
+# system_fonts 让 egui 通过 DirectWrite/CoreText 按需回退系统字体（中文渲染必需）。
+eframe = { version = "0.37", default-features = false, features = [
+    "glow",
+    "accesskit",
+    "clipboard",
+    "default_fonts",
+    "links",
+    "system_fonts",
+    "web_screen_reader",
+    "wayland",
+    "x11",
+] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+# 异步运行时与进程管理
+tokio = { version = "1", features = [
+    "rt-multi-thread",
+    "macros",
+    "process",
+    "io-util",
+    "sync",
+    "time",
+] }
+# HTTP 客户端（调用 llama-server）
+reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
+# 日志
+log = "0.4"
+env_logger = "0.11"
+# 错误处理
+anyhow = "1"
+thiserror = "1"
+# 窗口图标加载（仅 png）
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+# ===== 平台特定的子进程残留防护 =====
+# Windows: 使用 Job Object 确保子进程随父进程退出
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+# Unix: 进程组（setsid + killpg）
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[profile.release]
+# 优化体积与性能
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
