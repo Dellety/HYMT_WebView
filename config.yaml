@@ -47,7 +47,7 @@ context_size: 4096
 
 # ===== 目标语言 =====
 # auto: 自动检测（默认，中文→英文，外文→中英双语）
-# 或指定固定目标语言（实测 Hy-MT 系列支持良好的语言）：
-#   English / Chinese / Japanese / Korean / German / Spanish
+# 或指定固定目标语言（实测 Hy-MT3 支持良好的语言）：
+#   English / Chinese / Japanese / Korean / German / Spanish / French / Russian
 # 指定后，无论输入什么语言都翻译到该语言。
 target_language: auto

@@ -235,8 +235,9 @@ Mac + Q4_K_M 模型全方向测试通过：
 - **实测**（egui UI + 真实引擎）：1.5s 就绪；中文 → 英语质量良好（0.7s）；
   **法语 → 中英双语正常输出（0.9s）** —— Hy-MT2 时代法语遵循度差（原样返回），
   Hy-MT3 已解决，印证 102 语言支持
-- **遗留**：SUPPORTED_LANGUAGES 仍为 Hy-MT2 时代的 7 项筛选列表，Hy-MT3 下可评估扩展
-  （如补回法语/俄语），属产品决策暂未改动
+- **后续（同日）**：SUPPORTED_LANGUAGES 补回 French/Russian（含 detect.rs 中文标签、
+  config.yaml 注释同步）；实测法语/俄语固定方向输出高质量译文
+  （"Les livres sont l'échelle du progrès humain." / "Книги — это лестница человеческого прогресса."）
 
 ### #14 [completed] GUI 迁移：Tauri WebView2 → Rust 原生 egui（egui-native 分支）
 - **动机**：去掉 WebView2 Runtime 依赖与 Node 工具链，产物为单文件 exe，拷走即用

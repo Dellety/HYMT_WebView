@@ -71,6 +71,8 @@ pub fn language_label(lang: &str) -> &str {
         "Korean" => "韩语",
         "German" => "德语",
         "Spanish" => "西班牙语",
+        "French" => "法语",
+        "Russian" => "俄语",
         other => other,
     }
 }

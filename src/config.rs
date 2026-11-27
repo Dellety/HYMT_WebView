@@ -98,9 +98,8 @@ fn default_true() -> bool { true }
 /// 支持的目标语言（用于校验 config 里的 target_language）。
 /// 顺序即 UI 里的展示顺序。
 ///
-/// 注意：此列表基于 Hy-MT2-1.8B 模型的实测能力筛选。
-/// 模型对法语/俄语遵循度差（会原样返回不翻译），故未列入。
-/// 当前默认模型 Hy-MT3-1.8B 官方支持 102 种语言，如需可重新评估扩展此列表。
+/// 注意：列表基于 Hy-MT2-1.8B 的实测能力筛选；法语/俄语在 Hy-MT2 时代遵循度差
+/// （会原样返回不翻译）未列入，Hy-MT3 实测已正常，随 102 语言支持补回。
 pub const SUPPORTED_LANGUAGES: &[&str] = &[
     "auto",
     "English",
@@ -109,6 +108,8 @@ pub const SUPPORTED_LANGUAGES: &[&str] = &[
     "Korean",
     "German",
     "Spanish",
+    "French",
+    "Russian",
 ];
 
 /// 校验 target_language 是否合法。不合法（含大小写差异）时返回 "auto"。
