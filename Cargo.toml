@@ -10,6 +10,10 @@ rust-version = "1.95"
 name = "hymt-translator"
 path = "src/main.rs"
 
+[build-dependencies]
+# 构建期把 icons/icon.ico 嵌入 exe 资源（资源管理器/任务栏显示的应用图标）
+winresource = "0.1"
+
 [dependencies]
 # GUI：egui 0.37 + glow 后端（比 wgpu 编译快、二进制小）。
 # system_fonts 让 egui 通过 DirectWrite/CoreText 按需回退系统字体（中文渲染必需）。

@@ -109,7 +109,11 @@ impl HyApp {
         backend: BackendHandle,
         force_kill_on_exit: bool,
     ) -> Self {
-        // 亮色主题（旧版为纯亮色 UI）
+        // 亮色主题（旧版为纯亮色 UI）。
+        // 必须先固定主题偏好再设置 visuals：egui 的样式按 Light/Dark 两份存储，
+        // 只调 set_visuals 时系统深色主题事件会把当前主题切到 Dark，
+        // 原生 widget（ComboBox 等）随之启用默认深色样式。
+        cc.egui_ctx.set_theme(egui::Theme::Light);
         cc.egui_ctx.set_visuals(egui::Visuals::light());
 
         let initial_target_language = backend.initial_target_language.clone();
@@ -596,10 +600,8 @@ impl HyApp {
             }
         }
         right.add_space(6.0);
-        // 目标语言下拉
-        if !compact {
-            right.label(egui::RichText::new("目标").size(11.0).color(TEXT_HINT));
-        }
+        // 目标语言下拉（right_to_left 布局：先加的在最右。
+        // 期望从左到右为「目标 [下拉] 📂 ⚙」，故添加顺序 ⚙→📂→下拉→标签）
         let combo_w = if compact { 76.0 } else { 92.0 };
         egui::ComboBox::from_id_salt("target_lang")
             .width(combo_w)
@@ -613,6 +615,9 @@ impl HyApp {
                     );
                 }
             });
+        if !compact {
+            right.label(egui::RichText::new("目标").size(11.0).color(TEXT_HINT));
+        }
     }
 
     /// 输入面板（左）。
@@ -641,11 +646,13 @@ impl HyApp {
                 }
             });
 
-            // 输入框（占满剩余空间，内容超出时内部滚动）
+            // 输入框（固定占满 header 与 footer 之间的空间，内容超出时内部滚动。
+            // auto_shrink(false) 必须开：默认收缩到内容高度会让空内容时 footer 贴不到底部）
             let edit_h = ui.available_height() - footer_h;
             egui::ScrollArea::vertical()
                 .id_salt("input_scroll")
                 .max_height(edit_h)
+                .auto_shrink(false)
                 .show(ui, |ui| {
                     let te = egui::TextEdit::multiline(&mut self.source)
                         .id_salt("input_edit")
@@ -710,19 +717,22 @@ impl HyApp {
                 }
             };
             let copied = self.copied_until.is_some();
+            let has_result = !self.result.is_empty();
             panel_header(ui, header_h, label, compact, |ui, compact| {
+                // 无结果时按钮置灰仍渲染（占位，与旧版 disabled 状态一致）
                 let btn_label = if copied { "已复制!" } else { "复制" };
-                if !self.result.is_empty() && small_text_button(ui, btn_label, compact) {
+                if small_text_button_enabled(ui, btn_label, compact, has_result) && has_result {
                     ui.ctx().copy_text(self.result.clone());
                     self.copied_until = Some(Instant::now() + Duration::from_millis(1500));
                 }
             });
 
-            // 结果框（只读、可选中文本；空内容时显示提示/错误文案）
+            // 结果框（只读、可选中文本；空内容时显示提示/错误文案。同上固定占满）
             let edit_h = ui.available_height() - footer_h;
             egui::ScrollArea::vertical()
                 .id_salt("result_scroll")
                 .max_height(edit_h)
+                .auto_shrink(false)
                 .show(ui, |ui| {
                     if self.result.is_empty() {
                         // 空状态：错误信息（红）或默认提示（灰），直接绘制文字
@@ -907,14 +917,19 @@ fn panel_footer(
 
 /// 面板头/脚的小号文字按钮（描边样式）。
 fn small_text_button(ui: &mut egui::Ui, label: &str, compact: bool) -> bool {
+    small_text_button_enabled(ui, label, compact, true)
+}
+
+/// 同上，但支持置灰（disabled 仍渲染占位，禁用点击）。
+fn small_text_button_enabled(ui: &mut egui::Ui, label: &str, compact: bool, enabled: bool) -> bool {
     let btn = egui::Button::new(
         egui::RichText::new(label)
             .size(if compact { 10.0 } else { 12.0 })
-            .color(TEXT_SUB),
+            .color(if enabled { TEXT_SUB } else { TEXT_HINT }),
     )
     .fill(PANEL_BG)
     .stroke(Stroke::new(1.0, BORDER));
-    ui.add(btn).clicked()
+    ui.add_enabled(enabled, btn).clicked()
 }
 
 /// 工具栏图标按钮（手绘矢量图标，不依赖字体字形）。
