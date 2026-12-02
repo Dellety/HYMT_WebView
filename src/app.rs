@@ -665,14 +665,15 @@ impl HyApp {
                 .max_height(edit_h)
                 .auto_shrink(false)
                 .show(ui, |ui| {
+                    // 注意：TextEdit 的 .frame() 与 .margin() 互斥（给了 frame 时 margin
+                    // 被忽略），内边距必须写进 frame 的 inner_margin
                     let te = egui::TextEdit::multiline(&mut self.source)
                         .id_salt("input_edit")
                         .hint_text("在此输入文本，自动识别语言并翻译…")
                         .desired_width(f32::INFINITY)
                         .desired_rows(if compact { 10 } else { 16 })
                         .font(egui::FontSelection::FontId(FontId::proportional(body_font)))
-                        .frame(egui::Frame::NONE)
-                        .margin(edit_margin)
+                        .frame(egui::Frame::new().inner_margin(edit_margin))
                         .text_color(TEXT_MAIN);
                     let out = te.show(ui);
                     self.input_focused = out.response.has_focus();
@@ -741,6 +742,11 @@ impl HyApp {
 
             // 结果框（只读、可选中文本；空内容时显示提示/错误文案。同上固定占满）
             let edit_h = ui.available_height() - footer_h;
+            let edit_margin = if compact {
+                MarginF32::symmetric(8.0, 6.0)
+            } else {
+                MarginF32::symmetric(12.0, 9.0)
+            };
             egui::ScrollArea::vertical()
                 .id_salt("result_scroll")
                 .max_height(edit_h)
@@ -759,19 +765,18 @@ impl HyApp {
                             ui.label(egui::RichText::new(text).size(body_font).color(color));
                         });
                     } else {
-                        // &str 缓冲 = 只读 + 可选中复制
+                        // &str 缓冲 = 只读 + 可选中复制（内边距写进 frame，同上互斥规则）
                         let mut view: &str = self.result.as_str();
                         let te = egui::TextEdit::multiline(&mut view)
                             .id_salt("result_edit")
                             .desired_width(f32::INFINITY)
                             .desired_rows(if compact { 10 } else { 16 })
                             .font(egui::FontSelection::FontId(FontId::proportional(body_font)))
-                            .frame(egui::Frame::new().fill(PANEL_HEADER_BG))
-                            .margin(if compact {
-                                MarginF32::symmetric(8.0, 6.0)
-                            } else {
-                                MarginF32::symmetric(12.0, 9.0)
-                            })
+                            .frame(
+                                egui::Frame::new()
+                                    .fill(PANEL_HEADER_BG)
+                                    .inner_margin(edit_margin),
+                            )
                             .text_color(TEXT_MAIN);
                         te.show(ui);
                     }
