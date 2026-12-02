@@ -239,6 +239,22 @@ Mac + Q4_K_M 模型全方向测试通过：
   config.yaml 注释同步）；实测法语/俄语固定方向输出高质量译文
   （"Les livres sont l'échelle du progrès humain." / "Книги — это лестница человеческого прогресса."）
 
+### #16 [todo] Mac 版构建与适配（待用户在 Mac 机器上处理）
+- **构建**：`cargo build --release` 即可（rust ≥1.95），产物 `target/release/hymt-translator` 裸二进制；
+  后续如需 .app/dmg 打包脚本再补（icons/icon.icns 已保留在仓库）
+- **标题栏适配（重要）**：当前对所有平台统一 `with_decorations(false)`，macOS 上这样会
+  失去红黄绿窗口按钮。建议参考 egui 0.37 官方示例 custom_window_frame：
+  macOS 走 `with_fullsize_content_view(true) + with_titlebar_shown(false) + with_title_shown(false)`
+  保留原生 traffic lights（eframe 提供 `frame.set_traffic_lights_position` 调位置），
+  并跳过自绘的最小化/关闭按钮（`cfg!(target_os = "macos")` 分支）
+- **已就绪的部分**（无需改动）：platform/unix.rs（setsid+killpg 防残留）、
+  sysopen.rs（open 命令）、config.rs（用户资源在 `~/Library/Application Support/HYMTTranslator`）、
+  build.rs（非 Windows 跳过图标嵌入，无 windres 依赖）、single_instance（非 Windows 空实现）、
+  llama-server 检测（brew 安装走 PATH 自动命中）
+- **验证清单**：brew llama.cpp + Hy-MT3 模型跑通翻译；关闭行为（killpg 收进程组）；
+  Retina 下像素密度（eframe 处理 native_pixels_per_point，重点看字体清晰度）；
+  标题栏拖动（BeginResize/StartDrag 在 macOS 无边框窗口的行为）
+
 ### #14 [completed] GUI 迁移：Tauri WebView2 → Rust 原生 egui（egui-native 分支）
 - **动机**：去掉 WebView2 Runtime 依赖与 Node 工具链，产物为单文件 exe，拷走即用
 - **技术选型**：eframe 0.37（glow 后端 + `system_fonts` 特性——经 DirectWrite/CoreText
