@@ -23,9 +23,10 @@ use crate::detect::{detect_language, direction_from_text, language_label, Detect
 use crate::llama::EngineStatus;
 use crate::translate::TranslateResult;
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontId, Id, Key, Modifiers, PointerButton, Sense, Stroke,
-    UiBuilder, ViewportCommand, pos2, vec2,
+    self, Align2, Color32, CornerRadius, CursorIcon, FontId, Id, Key, Modifiers, PointerButton,
+    ResizeDirection, Sense, Stroke, UiBuilder, ViewportCommand, pos2, vec2,
 };
+use eframe::epaint::MarginF32;
 use std::time::{Duration, Instant};
 
 // ===== 配色（对应旧版 Tailwind slate / blue / rose 系）=====
@@ -278,7 +279,12 @@ impl eframe::App for HyApp {
             });
         });
 
-        // 11. 退出确认模态框（最上层渲染）
+        // 11. 窗口边缘缩放热区（无边框窗口没有 OS 缩放边框，自绘 hit 区，
+        //     按下时发 BeginResize 让 OS 接管缩放循环）。
+        //     放在内容之后注册：热区位于最上层，6px 不遮挡可用控件。
+        resize_handles(ui, ui.max_rect());
+
+        // 12. 退出确认模态框（最上层渲染）
         if self.show_exit_confirm {
             self.exit_confirm_modal(&ctx);
         }
@@ -649,6 +655,11 @@ impl HyApp {
             // 输入框（固定占满 header 与 footer 之间的空间，内容超出时内部滚动。
             // auto_shrink(false) 必须开：默认收缩到内容高度会让空内容时 footer 贴不到底部）
             let edit_h = ui.available_height() - footer_h;
+            let edit_margin = if compact {
+                MarginF32::symmetric(8.0, 6.0)
+            } else {
+                MarginF32::symmetric(12.0, 9.0)
+            };
             egui::ScrollArea::vertical()
                 .id_salt("input_scroll")
                 .max_height(edit_h)
@@ -661,6 +672,7 @@ impl HyApp {
                         .desired_rows(if compact { 10 } else { 16 })
                         .font(egui::FontSelection::FontId(FontId::proportional(body_font)))
                         .frame(egui::Frame::NONE)
+                        .margin(edit_margin)
                         .text_color(TEXT_MAIN);
                     let out = te.show(ui);
                     self.input_focused = out.response.has_focus();
@@ -735,13 +747,17 @@ impl HyApp {
                 .auto_shrink(false)
                 .show(ui, |ui| {
                     if self.result.is_empty() {
-                        // 空状态：错误信息（红）或默认提示（灰），直接绘制文字
+                        // 空状态：错误信息（红）或默认提示（灰）。
+                        // 水平缩进与 TextEdit 内边距对齐（horizontal 布局中 add_space 为水平间距）
                         let (text, color) = match &self.error {
                             Some(e) => (e.as_str(), ROSE),
                             None => ("翻译结果将显示在这里", TEXT_HINT),
                         };
-                        ui.add_space(if compact { 6.0 } else { 10.0 });
-                        ui.label(egui::RichText::new(text).size(body_font).color(color));
+                        ui.add_space(if compact { 6.0 } else { 9.0 });
+                        ui.horizontal(|ui| {
+                            ui.add_space(if compact { 8.0 } else { 12.0 });
+                            ui.label(egui::RichText::new(text).size(body_font).color(color));
+                        });
                     } else {
                         // &str 缓冲 = 只读 + 可选中复制
                         let mut view: &str = self.result.as_str();
@@ -751,6 +767,11 @@ impl HyApp {
                             .desired_rows(if compact { 10 } else { 16 })
                             .font(egui::FontSelection::FontId(FontId::proportional(body_font)))
                             .frame(egui::Frame::new().fill(PANEL_HEADER_BG))
+                            .margin(if compact {
+                                MarginF32::symmetric(8.0, 6.0)
+                            } else {
+                                MarginF32::symmetric(12.0, 9.0)
+                            })
                             .text_color(TEXT_MAIN);
                         te.show(ui);
                     }
@@ -835,6 +856,76 @@ impl HyApp {
 }
 
 // ===== 通用小组件 =====
+
+/// 窗口边缘缩放热区。
+///
+/// 无边框窗口（decorations:false）没有 OS 缩放边框，需自绘 hit 区：
+/// 四边 6px + 四角 14px，悬停时切换对应方向缩放光标，
+/// 按下时发 `ViewportCommand::BeginResize` 把后续拖拽交给 OS 处理。
+fn resize_handles(ui: &mut egui::Ui, rect: egui::Rect) {
+    const B: f32 = 8.0; // 边热区厚度（与 Windows 原生缩放边框相当）
+    const C: f32 = 20.0; // 角热区边长
+
+    // (矩形, 缩放方向, 光标)。角注册在后（更上层），命中角时优先生效；
+    // 边矩形避开角区域，避免同一手势触发两条 BeginResize。
+    let handles: [(egui::Rect, ResizeDirection, CursorIcon); 8] = [
+        // 四边
+        (
+            egui::Rect::from_min_max(pos2(rect.left() + C, rect.top()), pos2(rect.right() - C, rect.top() + B)),
+            ResizeDirection::North,
+            CursorIcon::ResizeNorth,
+        ),
+        (
+            egui::Rect::from_min_max(pos2(rect.left() + C, rect.bottom() - B), pos2(rect.right() - C, rect.bottom())),
+            ResizeDirection::South,
+            CursorIcon::ResizeSouth,
+        ),
+        (
+            egui::Rect::from_min_max(pos2(rect.left(), rect.top() + C), pos2(rect.left() + B, rect.bottom() - C)),
+            ResizeDirection::West,
+            CursorIcon::ResizeWest,
+        ),
+        (
+            egui::Rect::from_min_max(pos2(rect.right() - B, rect.top() + C), pos2(rect.right(), rect.bottom() - C)),
+            ResizeDirection::East,
+            CursorIcon::ResizeEast,
+        ),
+        // 四角
+        (
+            egui::Rect::from_min_size(rect.left_top(), vec2(C, C)),
+            ResizeDirection::NorthWest,
+            CursorIcon::ResizeNorthWest,
+        ),
+        (
+            egui::Rect::from_min_size(pos2(rect.right() - C, rect.top()), vec2(C, C)),
+            ResizeDirection::NorthEast,
+            CursorIcon::ResizeNorthEast,
+        ),
+        (
+            egui::Rect::from_min_size(pos2(rect.left(), rect.bottom() - C), vec2(C, C)),
+            ResizeDirection::SouthWest,
+            CursorIcon::ResizeSouthWest,
+        ),
+        (
+            egui::Rect::from_min_size(pos2(rect.right() - C, rect.bottom() - C), vec2(C, C)),
+            ResizeDirection::SouthEast,
+            CursorIcon::ResizeSouthEast,
+        ),
+    ];
+
+    let just_pressed = ui.input(|i| i.pointer.button_pressed(PointerButton::Primary));
+    for (i, (r, dir, icon)) in handles.into_iter().enumerate() {
+        let resp = ui.interact(r, Id::unique("resize_handle").with(i), Sense::click_and_drag());
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(icon);
+        }
+        // 按下帧立即交给 OS 缩放循环（原生边缘行为）。
+        // 不用 drag_started：它需要移动超过阈值才触发，快速按下时不会发生。
+        if just_pressed && resp.hovered() {
+            ui.send_viewport_cmd(ViewportCommand::BeginResize(dir));
+        }
+    }
+}
 
 /// 双面板容器 Frame。
 fn panel_frame(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
