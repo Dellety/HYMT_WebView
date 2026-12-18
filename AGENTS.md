@@ -24,8 +24,12 @@
 | `src/detect.rs` | 语言检测（CJK 占比 >30% 判中文）|
 | `src/single_instance.rs` | Windows 命名互斥量单实例 |
 | `src/sysopen.rs` | 系统默认程序打开 config.yaml / models/ |
+| `src/hotkey.rs` | 全局热键：专用线程 RegisterHotKey + WM_HOTKEY 循环（仅 Windows）|
+| `src/uia.rs` | UI Automation 专用 STA 线程：直读焦点控件选中文字/密码框检查（仅 Windows）|
+| `src/clipboard.rs` | 剪贴板逐格式快照/恢复/读文本（划词兜底的前置保护，仅 Windows）|
+| `src/selection.rs` | 划词编排：前台管理员探测 → UIA 读选区 → 剪贴板兜底（模拟 Ctrl+C，Alt 释放技巧）|
 | `src/platform/` | 平台特定（Windows Job Object / Unix 进程组）|
-| `config.yaml` | 配置（`auto_start`、`force_kill_on_exit`、`llama_port`、`ready_timeout_secs`）|
+| `config.yaml` | 配置（`auto_start`、`force_kill_on_exit`、`llama_port`、`ready_timeout_secs`、`selection_hotkey`）|
 
 ---
 

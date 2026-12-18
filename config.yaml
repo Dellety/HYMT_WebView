@@ -51,3 +51,13 @@ context_size: 4096
 #   English / Chinese / Japanese / Korean / German / Spanish / French / Russian
 # 指定后，无论输入什么语言都翻译到该语言。
 target_language: auto
+
+# ===== 划词翻译 =====
+# 全局热键：在任意程序里选中文字后按下，取词后自动翻译（仅 Windows 生效）。
+# 取词通道：优先 UI Automation 直读选中内容（不碰剪贴板），
+# 不支持无障碍的程序自动回退模拟 Ctrl+C（剪贴板内容会先快照再原样恢复）。
+# 组合键支持 Ctrl / Alt / Shift / Win + 字母/数字/F1-F12/Space。
+# 留空（""）禁用划词热键。
+# 注意：目标程序以管理员运行时系统禁止读取，划词会提示而不是失败；
+# 密码框内容永不读取。
+selection_hotkey: Ctrl+Alt+Space

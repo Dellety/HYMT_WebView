@@ -60,6 +60,12 @@ windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_UI_WindowsAndMessaging",
+    # 划词翻译：全局热键 + 按键注入 + UI Automation + 剪贴板快照
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Accessibility",
+    "Win32_System_Com",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
 ] }
 
 # Unix: 进程组（setsid + killpg）

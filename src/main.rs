@@ -13,14 +13,18 @@
 
 mod app;
 mod backend;
+mod clipboard;
 mod config;
 mod detect;
+mod hotkey;
 mod llama;
 mod logging;
 mod platform;
+mod selection;
 mod single_instance;
 mod sysopen;
 mod translate;
+mod uia;
 
 use eframe::egui;
 
@@ -41,6 +45,7 @@ fn main() -> eframe::Result {
     // 4. 加载配置
     let cfg = config::load_config();
     let force_kill_on_exit = cfg.force_kill_on_exit;
+    let selection_hotkey = cfg.selection_hotkey.clone();
 
     // 5. backend 线程（进程管理 + 翻译请求）
     let backend = backend::spawn(cfg);
@@ -63,7 +68,7 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "HYMT Translator",
         options,
-        Box::new(move |cc| Ok(Box::new(app::HyApp::new(cc, backend, force_kill_on_exit)))),
+        Box::new(move |cc| Ok(Box::new(app::HyApp::new(cc, backend, force_kill_on_exit, selection_hotkey)))),
     )
 }
 

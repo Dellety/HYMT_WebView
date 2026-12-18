@@ -27,6 +27,10 @@ egui UI 线程 ──mpsc 命令──▶ backend 线程(tokio runtime) ──re
 - 🛡️ **进程防残留**：三层保护（Windows Job Object / Unix 进程组 + kill_on_drop + 单实例锁）
 - 🌐 **自动语言检测**：中文 → 英文；外文 → 中文 + 英文
 - 🎯 **目标语言切换**：下拉临时覆盖 config.yaml 的 `target_language`（会话内生效）
+- ✂️ **划词翻译**（Windows）：全局热键（默认 `Ctrl+Alt+Space`，`selection_hotkey` 可配），
+  在任意程序里选中文字后按下，自动取词翻译。UI Automation 直读选中内容（不碰剪贴板），
+  不支持无障碍的程序自动回退模拟 Ctrl+C（剪贴板先快照后还原，用户无感）；
+  密码框永不读取，管理员程序明确提示而非静默失败——全程无需管理员
 - 🔒 **纯本地推理**：所有请求走 127.0.0.1，数据不离开本机
 - 🪟 **无标题栏紧凑界面**：自绘拖动栏，适合小窗口常驻；宽 < 640px 自动紧凑模式
 - ⌨️ **Enter 翻译，Shift+Enter 换行**；中文输入法组合中 Enter 不误触发
@@ -72,6 +76,9 @@ top_k: 20
 repeat_penalty: 1.05
 max_tokens: 2048
 context_size: 4096
+
+# 划词翻译热键（留空 "" 禁用；仅 Windows）
+selection_hotkey: Ctrl+Alt+Space
 ```
 
 ### 3. 构建与运行

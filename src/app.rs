@@ -58,6 +58,9 @@ const AWAIT_STOP_TIMEOUT: Duration = Duration::from_secs(5);
 /// IME 组合结束后的保护窗口：此窗口内的 Enter 视为输入法确认，不触发翻译。
 const IME_GUARD: Duration = Duration::from_millis(300);
 
+/// 划词热键在热键管理器中的 id。
+const SEL_HOTKEY_ID: u32 = 1;
+
 /// 窗口关闭流程状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CloseState {
@@ -102,6 +105,15 @@ pub struct HyApp {
     close_state: CloseState,
     /// force_kill_on_exit=false 且引擎运行时的退出确认模态框
     show_exit_confirm: bool,
+
+    // ===== 划词翻译 =====
+    /// 热键桥接队列：桥接线程阻塞收事件 → 压入此队列并唤醒 egui，
+    /// UI 每帧 drain。egui 事件驱动、无输入即休眠，靠它才能及时响应全局热键。
+    hotkey_pending: std::sync::Arc<std::sync::Mutex<Vec<u32>>>,
+    /// UIA 引擎（专用 STA 线程；clone 句柄给捕获线程用）
+    uia: std::sync::Arc<crate::uia::Uia>,
+    /// 划词捕获线程 → UI（在途时忽略新的划词触发）
+    sel_rx: Option<std::sync::mpsc::Receiver<crate::selection::SelectionOutcome>>,
 }
 
 impl HyApp {
@@ -109,6 +121,7 @@ impl HyApp {
         cc: &eframe::CreationContext<'_>,
         backend: BackendHandle,
         force_kill_on_exit: bool,
+        selection_hotkey: String,
     ) -> Self {
         // 亮色主题（旧版为纯亮色 UI）。
         // 必须先固定主题偏好再设置 visuals：egui 的样式按 Light/Dark 两份存储，
@@ -117,8 +130,58 @@ impl HyApp {
         cc.egui_ctx.set_theme(egui::Theme::Light);
         cc.egui_ctx.set_visuals(egui::Visuals::light());
 
+        // 划词全局热键：空串禁用；注册失败仅提示（不阻断启动）
+        let hotkey_pending = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let hotkey_notice = match selection_hotkey.trim() {
+            "" => None,
+            combo => {
+                match crate::hotkey::Hotkeys::spawn(vec![(SEL_HOTKEY_ID, combo.to_string())]) {
+                    Some((hk, results)) if results.first().copied().unwrap_or(false) => {
+                        // 桥接线程：阻塞收热键事件 → 压队列 + 唤醒 egui。
+                        // egui 无输入即休眠，不这样做热键事件会躺在 channel 里没人读。
+                        let pending = hotkey_pending.clone();
+                        let ctx_wake = cc.egui_ctx.clone();
+                        std::thread::Builder::new()
+                            .name("hotkey-bridge".into())
+                            .spawn(move || loop {
+                                match hk.blocking_recv() {
+                                    Some(id) => {
+                                        pending.lock().unwrap().push(id);
+                                        ctx_wake.request_repaint();
+                                    }
+                                    None => break, // 热键线程退出（应用关闭）
+                                }
+                            })
+                            .ok();
+                        None
+                    }
+                    Some(_) => Some(format!(
+                        "划词热键「{combo}」无法注册（组合键不合法或已被其它程序占用），请修改 config.yaml 的 selection_hotkey"
+                    )),
+                    None => {
+                        log::warn!("热键线程启动失败，划词翻译不可用");
+                        None
+                    }
+                }
+            }
+        };
+
+        // UIA 引擎 + 预热：浏览器等的无障碍树是懒加载的，启动时空读一次，
+        // 首次划词就不用付创建引擎/构建树的延迟
+        let uia = std::sync::Arc::new(crate::uia::Uia::new());
+        {
+            let warm = uia.clone();
+            std::thread::Builder::new()
+                .name("uia-warmup".into())
+                .spawn(move || {
+                    std::thread::sleep(Duration::from_millis(500));
+                    let _ = warm.read(Duration::from_secs(2));
+                })
+                .ok();
+        }
+
         let initial_target_language = backend.initial_target_language.clone();
-        Self {
+        let mut app = Self {
             backend,
             force_kill_on_exit,
             source: String::new(),
@@ -136,7 +199,14 @@ impl HyApp {
             notify: None,
             close_state: CloseState::None,
             show_exit_confirm: false,
+            hotkey_pending,
+            uia,
+            sel_rx: None,
+        };
+        if let Some(msg) = hotkey_notice {
+            app.notify = Some((msg, Instant::now()));
         }
+        app
     }
 }
 
@@ -146,6 +216,9 @@ impl eframe::App for HyApp {
 
         // 0. 排空 backend 事件
         self.drain_backend_events();
+
+        // 划词：热键按下 / 捕获完成的事件轮询
+        self.poll_selection(&ctx);
 
         // 1. 引擎状态快照（watch::borrow 不阻塞）
         let status = self.backend.status_rx.borrow().clone();
@@ -593,18 +666,21 @@ impl HyApp {
         right.add_space(if compact { 8.0 } else { 12.0 });
 
         // 设置（齿轮）按钮
-        if icon_button(&mut right, Id::unique("btn_config"), IconKind::Gear) {
+        if icon_button(&mut right, Id::unique("btn_config"), IconKind::Gear, "打开配置文件") {
             if let Err(e) = crate::sysopen::open_config() {
                 self.notify = Some((e, Instant::now()));
             }
         }
         right.add_space(4.0);
         // 模型文件夹按钮
-        if icon_button(&mut right, Id::unique("btn_models"), IconKind::Folder) {
+        if icon_button(&mut right, Id::unique("btn_models"), IconKind::Folder, "打开模型文件夹") {
             if let Err(e) = crate::sysopen::open_models_dir() {
                 self.notify = Some((e, Instant::now()));
             }
         }
+        right.add_space(4.0);
+        // （划词翻译为全局热键触发，见 config.yaml selection_hotkey；
+        // 没有工具栏按钮——点击按钮会把焦点抢到本窗口，划词就取不到目标程序的内容了）
         right.add_space(6.0);
         // 目标语言下拉（right_to_left 布局：先加的在最右。
         // 期望从左到右为「目标 [下拉] 📂 ⚙」，故添加顺序 ⚙→📂→下拉→标签）
@@ -1029,11 +1105,12 @@ fn small_text_button_enabled(ui: &mut egui::Ui, label: &str, compact: bool, enab
 }
 
 /// 工具栏图标按钮（手绘矢量图标，不依赖字体字形）。
-/// 返回是否被点击。
-fn icon_button(ui: &mut egui::Ui, id: Id, kind: IconKind) -> bool {
+/// `tip` 非空时悬停显示提示。返回是否被点击。
+fn icon_button(ui: &mut egui::Ui, id: Id, kind: IconKind, tip: &str) -> bool {
     let (rect, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
     let resp = ui.interact(rect, id, Sense::click());
     paint_icon(ui, rect, kind, resp.hovered());
+    let resp = if tip.is_empty() { resp } else { resp.on_hover_text(tip) };
     resp.clicked()
 }
 
@@ -1141,6 +1218,96 @@ fn paint_glyph_button(ui: &mut egui::Ui, rect: egui::Rect, glyph: Glyph, hovered
                 ],
                 stroke,
             );
+        }
+    }
+}
+
+
+// ===== 划词翻译 =====
+
+impl HyApp {
+    /// 每帧排空划词相关事件：热键按下、捕获完成。
+    fn poll_selection(&mut self, ctx: &egui::Context) {
+        // 热键触发（桥接线程已唤醒 repaint）
+        let pressed = {
+            let mut q = self.hotkey_pending.lock().unwrap();
+            let ids: Vec<u32> = q.drain(..).collect();
+            ids.contains(&SEL_HOTKEY_ID)
+        };
+        if pressed {
+            self.begin_selection(ctx);
+        }
+
+        // 捕获完成 → 落地结果
+        if self.sel_rx.is_some() {
+            let mut done: Option<crate::selection::SelectionOutcome> = None;
+            let mut lost = false;
+            if let Some(rx) = &self.sel_rx {
+                match rx.try_recv() {
+                    Ok(outcome) => done = Some(outcome),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                    Err(_) => lost = true,
+                }
+            }
+            if done.is_some() || lost {
+                self.sel_rx = None;
+                match done {
+                    Some(outcome) => self.apply_selection_outcome(ctx, outcome),
+                    None => self.notify = Some(("划词捕获线程异常退出".into(), Instant::now())),
+                }
+            } else {
+                // 捕获在途（最坏约 1.2s）：周期重绘等结果
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+        }
+    }
+
+    /// 触发划词：工作线程跑 UIA → 剪贴板兜底。在途时忽略重复触发。
+    fn begin_selection(&mut self, ctx: &egui::Context) {
+        if self.sel_rx.is_some() {
+            return; // 上一次捕获还在进行
+        }
+        log::info!("划词: 触发捕获");
+        let uia = self.uia.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.sel_rx = Some(rx);
+        std::thread::Builder::new()
+            .name("selection".into())
+            .spawn(move || {
+                let outcome = crate::selection::capture(&uia);
+                let _ = tx.send(outcome);
+            })
+            .ok();
+        ctx.request_repaint_after(Duration::from_millis(100));
+    }
+
+    /// 捕获结果落地：文字 → 填入输入框自动翻译；其余 → 提示。
+    /// 日志只记结果类型与字符数，永不记文本内容（隐私红线）。
+    fn apply_selection_outcome(
+        &mut self,
+        ctx: &egui::Context,
+        outcome: crate::selection::SelectionOutcome,
+    ) {
+        match outcome {
+            crate::selection::SelectionOutcome::Text(text) => {
+                log::info!("划词: 取得文本 chars={}", text.chars().count());
+                self.source = text;
+                self.trigger_translate();
+                // 捕获发生在目标程序里，本窗口不在前台：带出结果
+                ctx.send_viewport_cmd(ViewportCommand::Focus);
+            }
+            other => {
+                let kind = match &other {
+                    crate::selection::SelectionOutcome::Empty => "empty",
+                    crate::selection::SelectionOutcome::Password => "password",
+                    crate::selection::SelectionOutcome::Elevated => "elevated",
+                    crate::selection::SelectionOutcome::Text(_) => "text",
+                };
+                log::info!("划词: 未取到文本 kind={kind}");
+                if let Some(msg) = other.message() {
+                    self.notify = Some((msg, Instant::now()));
+                }
+            }
         }
     }
 }

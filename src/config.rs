@@ -60,6 +60,12 @@ pub struct AppConfig {
     /// 关闭窗口时：true=强制清理进程；false=弹窗确认。
     #[serde(default = "default_true")]
     pub force_kill_on_exit: bool,
+
+    // ===== 划词翻译 =====
+    /// 划词翻译的全局热键：在目标程序里选中文字后按下，UIA/剪贴板取词后自动翻译。
+    /// 空串 = 禁用。示例：Ctrl+Alt+Space / Ctrl+Alt+Q / F9。仅 Windows 生效。
+    #[serde(default = "default_selection_hotkey")]
+    pub selection_hotkey: String,
 }
 
 impl Default for AppConfig {
@@ -78,6 +84,7 @@ impl Default for AppConfig {
             ready_timeout_secs: default_ready_timeout_secs(),
             auto_start: default_true(),
             force_kill_on_exit: default_true(),
+            selection_hotkey: default_selection_hotkey(),
         }
     }
 }
@@ -94,6 +101,7 @@ fn default_target_language() -> String { "auto".into() }
 fn default_llama_port() -> u16 { 7780 }
 fn default_ready_timeout_secs() -> u64 { 60 }
 fn default_true() -> bool { true }
+fn default_selection_hotkey() -> String { "Ctrl+Alt+Space".into() }
 
 /// 支持的目标语言（用于校验 config 里的 target_language）。
 /// 顺序即 UI 里的展示顺序。
@@ -440,5 +448,15 @@ mod tests {
         let yaml = "model: test.gguf\nready_timeout_secs: 1200\n";
         let cfg: AppConfig = serde_yaml::from_str(yaml).expect("解析失败");
         assert_eq!(cfg.ready_timeout_secs, 1200);
+    }
+
+    #[test]
+    fn selection_hotkey_defaults_and_disable() {
+        // 旧 config.yaml（无 selection_hotkey 字段）回退到默认 Ctrl+Alt+Space；空串 = 禁用热键。
+        let cfg: AppConfig = serde_yaml::from_str("model: test.gguf\n").expect("解析失败");
+        assert_eq!(cfg.selection_hotkey, "Ctrl+Alt+Space");
+        let cfg: AppConfig =
+            serde_yaml::from_str("selection_hotkey: \"\"\n").expect("解析失败");
+        assert_eq!(cfg.selection_hotkey, "");
     }
 }
