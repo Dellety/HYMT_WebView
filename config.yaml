@@ -60,4 +60,4 @@ target_language: auto
 # 留空（""）禁用划词热键。
 # 注意：目标程序以管理员运行时系统禁止读取，划词会提示而不是失败；
 # 密码框内容永不读取。
-selection_hotkey: Ctrl+Alt+Space
+selection_hotkey: Ctrl+Alt+X

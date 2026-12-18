@@ -63,7 +63,7 @@ pub struct AppConfig {
 
     // ===== 划词翻译 =====
     /// 划词翻译的全局热键：在目标程序里选中文字后按下，UIA/剪贴板取词后自动翻译。
-    /// 空串 = 禁用。示例：Ctrl+Alt+Space / Ctrl+Alt+Q / F9。仅 Windows 生效。
+    /// 空串 = 禁用。示例：Ctrl+Alt+X / Ctrl+Alt+Q / F9。仅 Windows 生效。
     #[serde(default = "default_selection_hotkey")]
     pub selection_hotkey: String,
 }
@@ -101,7 +101,7 @@ fn default_target_language() -> String { "auto".into() }
 fn default_llama_port() -> u16 { 7780 }
 fn default_ready_timeout_secs() -> u64 { 60 }
 fn default_true() -> bool { true }
-fn default_selection_hotkey() -> String { "Ctrl+Alt+Space".into() }
+fn default_selection_hotkey() -> String { "Ctrl+Alt+X".into() }
 
 /// 支持的目标语言（用于校验 config 里的 target_language）。
 /// 顺序即 UI 里的展示顺序。
@@ -452,9 +452,9 @@ mod tests {
 
     #[test]
     fn selection_hotkey_defaults_and_disable() {
-        // 旧 config.yaml（无 selection_hotkey 字段）回退到默认 Ctrl+Alt+Space；空串 = 禁用热键。
+        // 旧 config.yaml（无 selection_hotkey 字段）回退到默认 Ctrl+Alt+X；空串 = 禁用热键。
         let cfg: AppConfig = serde_yaml::from_str("model: test.gguf\n").expect("解析失败");
-        assert_eq!(cfg.selection_hotkey, "Ctrl+Alt+Space");
+        assert_eq!(cfg.selection_hotkey, "Ctrl+Alt+X");
         let cfg: AppConfig =
             serde_yaml::from_str("selection_hotkey: \"\"\n").expect("解析失败");
         assert_eq!(cfg.selection_hotkey, "");
